@@ -38,9 +38,9 @@ const read = async <S extends z.ZodType>(
 
 /**
  * Every read asks the service, even when the browser holds a copy: `no-cache` sends the copy's
- * validator along, and the service answers that the copy still stands or sends a new reply. A copy
- * made by an earlier build of the service is one the service no longer vouches for, so this is what
- * keeps a reply in an old shape from ever reaching the schema below.
+ * validator along, and the service answers that the copy still stands or sends a new reply. The
+ * service builds the reply afresh before it answers, so a copy in a shape an earlier build sent, or
+ * of a file the person can no longer read, never reaches the schema below.
  */
 const get = async <S extends z.ZodType>(
   url: string,

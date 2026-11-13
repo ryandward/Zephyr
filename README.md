@@ -242,19 +242,22 @@ requests an hour.
 
 An access token lasts 8 hours. A request that finds it within five minutes of expiry trades the
 refresh token for a new pair first. GitHub retires a refresh token the moment it is used, so every
-request for the same person waits on that one exchange. When GitHub refuses the refresh token, the
-grant is gone, and the person's tokens and every session of theirs are deleted with it.
+request for the same person waits on that one exchange. What comes back is applied only to the
+credentials the exchange started from, so a sign-in or a sign-out made while GitHub was answering is
+left as it is. When GitHub refuses the refresh token of credentials nobody has replaced, that grant
+is gone, and the person's tokens and every session of theirs are deleted with it.
 
 ## What the browser keeps
 
-A tree or a file at a commit never changes, so the browser may keep the reply. It still asks before
-using its copy, every time. The reply is the service's reading of the file, and a newer build of the
-service can read the same bytes differently.
+The browser may keep a copy of a repo list, a tree or a file, and it asks before using its copy, every
+time. The service answers that question the way it answers a first request: it asks GitHub, as the
+person signed in, and builds the reply. When that reply is byte for byte the one the browser holds,
+the answer is a `304` with no body.
 
-Each such reply carries a validator made of its URL, the day, and the moment the service started. A
-browser that sends it back already holds this build's reply, so the service confirms the copy without
-asking GitHub again. A copy from an earlier build is answered in full. Every restart of the service
-therefore retires every browser's copies once.
+So a copy saves a download and never stands in for GitHub's answer. A person whose access was
+withdrawn gets GitHub's refusal, and a build of the service that reads a file differently sends its
+own reply. The cost is that every tree and every file a person opens is a request to GitHub on their
+rate limit.
 
 ## Layout
 
