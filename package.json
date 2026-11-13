@@ -10,8 +10,8 @@
   ],
   "scripts": {
     "build": "npm run build -w packages/shared && npm run build -w packages/server && npm run build -w packages/client",
-    "start": "node packages/server/dist/server.js",
-    "dev": "npm run build -w packages/shared && npm run build -w packages/server && concurrently -n shared,tsc,api,gui -c gray,gray,green,cyan \"npm run watch -w packages/shared\" \"npm run watch -w packages/server\" \"node --watch packages/server/dist/server.js\" \"npm run dev -w packages/client\"",
+    "start": "node --env-file-if-exists=.env packages/server/dist/server.js",
+    "dev": "npm run build -w packages/shared && npm run build -w packages/server && concurrently -n shared,tsc,api,gui -c gray,gray,green,cyan \"npm run watch -w packages/shared\" \"npm run watch -w packages/server\" \"node --env-file-if-exists=.env --watch packages/server/dist/server.js\" \"npm run dev -w packages/client\"",
     "typecheck": "npm run build -w packages/shared && tsc --noEmit -p packages/server && tsc --noEmit -p packages/client",
     "test": "vitest run",
     "test:live": "vitest run --config vitest.live.config.ts"

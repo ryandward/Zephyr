@@ -1,27 +1,30 @@
 /**
- * A connection is one way of reaching GitHub: it says which repos it can see and it hands out a
- * reader for each of them. Today there is one kind, the anonymous connection over a configured list
- * of public repos. A GitHub App installation becomes a second kind by supplying its own `Authorize`
- * and by listing the repos its installation was granted.
+ * A connection is one way a signed-in person reaches GitHub: it says which repos it lists and it
+ * hands out a reader for each of them. Every connection of one request reads through the same GitHub
+ * client, which carries that person's own token, so GitHub answers each call with their permissions
+ * and bills it to their rate limit.
  */
 import {
   collect,
+  ConnectionId,
   ok,
   orFail,
   type ApiError,
   type ConnectionSummary,
   type FileView,
+  type OwnerId,
   type Ref,
   type RefListing,
-  type Repo,
+  type RepoList,
   type RepoSlug,
   type Result,
   type Sha,
   type Tree,
   type TreePath,
 } from '@zephyr/shared';
-import { anonymous } from './github/authorize.js';
-import { createGitHub, type Fetch, type GitHub } from './github/client.js';
+import type { GitHub } from './github/client.js';
+import type { AccessToken } from './github/tokens.js';
+import type { Principal } from './principal.js';
 
 /** Everything the service reads from one repo. A caller gets one only for a repo its connection can see. */
 export type RepoReader = {
@@ -33,7 +36,7 @@ export type RepoReader = {
 
 export type Connection = {
   readonly summary: ConnectionSummary;
-  readonly repos: () => Promise<Result<ReadonlyArray<Repo>, ApiError>>;
+  readonly repos: () => Promise<Result<RepoList, ApiError>>;
   readonly repo: (slug: RepoSlug) => Result<RepoReader, ApiError>;
 };
 
@@ -49,25 +52,88 @@ const sameRepo = (a: RepoSlug, b: RepoSlug): boolean =>
   a.owner.toLowerCase() === b.owner.toLowerCase() && a.name.toLowerCase() === b.name.toLowerCase();
 
 /**
- * The connection that needs no credential. It sees exactly the public repos it was configured with,
- * and it answers any other repo as not found without asking GitHub, so the service never becomes an
- * open relay to the GitHub API.
+ * A short list of public repos the operator configured, for pipelines a person does not own and so
+ * cannot grant. It lists exactly those repos and answers any other one as not found without asking
+ * GitHub.
  */
 export const publicConnection = (
   config: { readonly summary: ConnectionSummary; readonly repos: ReadonlyArray<RepoSlug> },
-  deps: { readonly fetch: Fetch; readonly now: () => Date },
-): Connection => {
-  const github = createGitHub({ fetch: deps.fetch, now: deps.now, authorize: anonymous });
-  return {
-    summary: config.summary,
-    repos: async () => collect(await Promise.all(config.repos.map((slug) => github.repo(slug)))),
-    repo: (slug) => {
-      const listed = orFail(
-        config.repos.find((candidate) => sameRepo(candidate, slug)),
-        { reason: 'not_found', resource: 'repo' } as const,
-      );
-      // The reader is built from the configured spelling, so GitHub always sees one name per repo.
-      return listed.ok ? ok(reader(github, listed.value)) : listed;
+  github: GitHub,
+): Connection => ({
+  summary: config.summary,
+  repos: async () => {
+    const repos = collect(await Promise.all(config.repos.map((slug) => github.repo(slug))));
+    return repos.ok ? ok({ repos: repos.value, coverage: 'complete' }) : repos;
+  },
+  repo: (slug) => {
+    const listed = orFail(
+      config.repos.find((candidate) => sameRepo(candidate, slug)),
+      { reason: 'not_found', resource: 'repo' } as const,
+    );
+    // The reader is built from the configured spelling, so GitHub always sees one name per repo.
+    return listed.ok ? ok(reader(github, listed.value)) : listed;
+  },
+});
+
+/**
+ * The repos the person's accounts granted the GitHub App. GitHub is the only gate here: the list is
+ * the one GitHub computes from the token, and a reader for a repo the person cannot read gets GitHub's
+ * own 404, so Zephyr holds no copy of anyone's permissions to fall out of date.
+ */
+export const grantedConnection = (summary: ConnectionSummary, github: GitHub): Connection => ({
+  summary,
+  repos: () => github.grantedRepos(),
+  repo: (slug) => ok(reader(github, slug)),
+});
+
+const PUBLIC = ConnectionId.parse('public');
+const GRANTED = ConnectionId.parse('github');
+
+/** Every connection one signed-in person has, all of them reading through that person's client. */
+export const connectionsOf = (
+  github: GitHub,
+  publicRepos: ReadonlyArray<RepoSlug>,
+): ReadonlyArray<Connection> => [
+  publicConnection(
+    {
+      summary: {
+        id: PUBLIC,
+        label: 'Public repos',
+        whenEmpty: 'No public repos are configured.',
+      },
+      repos: publicRepos,
     },
-  };
+    github,
+  ),
+  grantedConnection(
+    {
+      id: GRANTED,
+      label: 'Repos you granted Zephyr on GitHub',
+      whenEmpty:
+        'None yet. Install the Zephyr GitHub App on your account or an organization, and the repos you grant it are listed here.',
+    },
+    github,
+  ),
+];
+
+export type Reach = {
+  /** The owner's access token, refreshed first when it is due. It fails when their grant is gone. */
+  readonly accessToken: (ownerId: OwnerId) => Promise<Result<AccessToken, ApiError>>;
+  /** A GitHub client that reads as whoever the token belongs to. */
+  readonly githubAs: (accessToken: AccessToken) => GitHub;
+  readonly publicRepos: ReadonlyArray<RepoSlug>;
 };
+
+/**
+ * Builds one person's connections for one call to the API. Their token is looked up once, before
+ * GitHub is asked anything, so a person whose grant is gone is told so here and every GitHub call the
+ * request goes on to make carries the same token.
+ */
+export const connectionsFor =
+  (reach: Reach) =>
+  async (principal: Principal): Promise<Result<ReadonlyArray<Connection>, ApiError>> => {
+    const accessToken = await reach.accessToken(principal.ownerId);
+    return accessToken.ok
+      ? ok(connectionsOf(reach.githubAs(accessToken.value), reach.publicRepos))
+      : accessToken;
+  };

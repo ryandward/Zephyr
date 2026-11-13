@@ -1,12 +1,12 @@
 /**
  * The address bar is the GUI's only state. Every screen is a query string, so a link is a plain
  * `<a href>`, the ref picker is a plain GET form, and reloading or sharing a URL shows the same screen.
+ * No address names a person: whose saved versions a screen shows is decided by who is signed in.
  */
 import {
   ConnectionId,
   foldOption,
   none,
-  OwnerId,
   RefName,
   RepoSlugText,
   Sha,
@@ -19,12 +19,6 @@ import {
   type RepoSlug,
 } from '@zephyr/shared';
 import { z } from 'zod';
-
-/**
- * Zephyr has no users, so the GUI needs some owner id to file saved versions under. This is the
- * one it fills in until a person types another; the app these screens move into will supply its own.
- */
-export const LOCAL_OWNER = OwnerId.parse('local-dev');
 
 export type Location =
   | { readonly view: 'repos' }
@@ -46,13 +40,8 @@ export type Location =
       readonly sha: Sha;
       readonly open: Option<TreePath>;
     }
-  | { readonly view: 'saved'; readonly ownerId: OwnerId }
-  | {
-      readonly view: 'version';
-      readonly ownerId: OwnerId;
-      readonly versionId: VersionId;
-      readonly open: Option<TreePath>;
-    }
+  | { readonly view: 'saved' }
+  | { readonly view: 'version'; readonly versionId: VersionId; readonly open: Option<TreePath> }
   | { readonly view: 'nowhere' };
 
 /** The picker's option values: `branch:main`, `tag:v1.0.0`. Git allows no colon in a ref name, so the prefix cannot be mistaken for part of it. */
@@ -84,21 +73,13 @@ const optional = <S extends z.ZodType>(value: S) =>
 /** Tried in order, most specific first. A query string that fits none of them is not a Zephyr screen. */
 const Query = z.union([
   z
-    .object({ version: given(VersionId), owner: given(OwnerId), path: optional(TreePath) })
+    .object({ version: given(VersionId), path: optional(TreePath) })
     .transform(
-      (query): Location => ({
-        view: 'version',
-        ownerId: query.owner,
-        versionId: query.version,
-        open: query.path,
-      }),
+      (query): Location => ({ view: 'version', versionId: query.version, open: query.path }),
     ),
   z
-    .object({ view: given(z.literal('saved')), owner: given(OwnerId) })
-    .transform((query): Location => ({ view: 'saved', ownerId: query.owner })),
-  z
-    .object({ view: given(z.literal('saved')), owner: absent })
-    .transform((): Location => ({ view: 'saved', ownerId: LOCAL_OWNER })),
+    .object({ view: given(z.literal('saved')), version: absent })
+    .transform((): Location => ({ view: 'saved' })),
   z
     .object({
       connection: given(ConnectionId),
@@ -153,7 +134,6 @@ export const readLocation = (search: string): Location => {
     sha: params.getAll('sha'),
     path: params.getAll('path'),
     view: params.getAll('view'),
-    owner: params.getAll('owner'),
     version: params.getAll('version'),
   });
   return query.success ? query.data : { view: 'nowhere' };
@@ -210,19 +190,8 @@ export const href = (location: Location): string => {
         ),
       );
     case 'saved':
-      return query([
-        ['view', 'saved'],
-        ['owner', location.ownerId],
-      ]);
+      return query([['view', 'saved']]);
     case 'version':
-      return query(
-        withPath(
-          [
-            ['version', location.versionId],
-            ['owner', location.ownerId],
-          ],
-          location.open,
-        ),
-      );
+      return query(withPath([['version', location.versionId]], location.open));
   }
 };

@@ -1,7 +1,7 @@
 /**
- * The JSON API. Every route parses its request with a schema, runs one operation that returns a
- * result, and writes that result out; a failure no operation names reaches the error handler at the
- * bottom and becomes a 500.
+ * The JSON API. Every route reads who is calling from the session, parses its request with a schema,
+ * runs one operation that returns a result, and writes that result out; a failure no operation names
+ * reaches the error handler at the bottom and becomes a 500.
  */
 import { randomUUID } from 'node:crypto';
 import {
@@ -10,13 +10,13 @@ import {
   fold,
   ok,
   orFail,
-  OwnerId,
   Ref,
   RepoSlug,
   SaveVersionRequest,
   Sha,
   TreePath,
   VersionId,
+  type Account,
   type ApiError,
   type ConnectionList,
   type ErrorBody,
@@ -30,13 +30,28 @@ import {
   type SavedVersion,
   type Tree,
 } from '@zephyr/shared';
-import express, { type ErrorRequestHandler, type Express, type Response } from 'express';
+import express, {
+  type ErrorRequestHandler,
+  type Express,
+  type RequestHandler,
+  type Response,
+} from 'express';
 import { z } from 'zod';
+import { authenticate, authRoutes, principalOf, type AuthDeps } from './auth.js';
+import type { PublicUrl } from './config.js';
 import type { Connection, RepoReader } from './connections.js';
+import type { Principal } from './principal.js';
 import type { PipelineVersions } from './store/pipeline_versions.js';
 
 export type AppDeps = {
-  readonly connections: ReadonlyArray<Connection>;
+  readonly auth: AuthDeps;
+  /**
+   * Every way this person reaches GitHub, each reading with their own token. It fails as
+   * `unauthenticated` when the grant behind their session is gone.
+   */
+  readonly connections: (
+    principal: Principal,
+  ) => Promise<Result<ReadonlyArray<Connection>, ApiError>>;
   readonly versions: PipelineVersions;
   readonly now: () => Date;
   /** The built GUI. The API does not depend on it; a directory that does not exist serves nothing. */
@@ -52,8 +67,8 @@ const RepoParams = z.object({
 const CommitParams = RepoParams.extend({ sha: Sha });
 const ResolveInput = z.object({ params: RepoParams, query: Ref });
 const FileInput = z.object({ params: CommitParams, query: z.object({ path: TreePath }) });
-const OwnerParams = z.object({ ownerId: OwnerId });
-const VersionParams = z.object({ ownerId: OwnerId, versionId: VersionId });
+const NoInput = z.object({});
+const VersionParams = z.object({ versionId: VersionId });
 
 /** body-parser marks the errors that are the caller's doing with one of these types. */
 const UnreadableBody = z.object({ type: z.enum(['entity.parse.failed', 'entity.too.large']) });
@@ -68,10 +83,14 @@ const BRIEFLY = 'private, max-age=60';
  */
 const PINNED = 'private, max-age=86400, immutable';
 
+const NO_ORIGIN = { origin: 'not_sent' } as const;
+
 const statusOf = (error: ApiError): number => {
   switch (error.reason) {
     case 'invalid_request':
       return 400;
+    case 'unauthenticated':
+      return 401;
     case 'not_found':
       return 404;
     case 'ref_moved':
@@ -85,8 +104,16 @@ const statusOf = (error: ApiError): number => {
   }
 };
 
+/**
+ * Every answer depends on who asked, so every answer varies by the session cookie: a browser that
+ * kept a private file for one person does not show it to the next one who signs in there.
+ */
 const sendError = (res: Response, error: ApiError): void => {
-  res.status(statusOf(error)).set('cache-control', UNCACHED).json({ error } satisfies ErrorBody);
+  res
+    .status(statusOf(error))
+    .vary('cookie')
+    .set('cache-control', UNCACHED)
+    .json({ error } satisfies ErrorBody);
 };
 
 const send = <T>(res: Response, status: number, cache: string, result: Result<T, ApiError>): void =>
@@ -94,7 +121,7 @@ const send = <T>(res: Response, status: number, cache: string, result: Result<T,
     result,
     (error) => sendError(res, error),
     (value) => {
-      res.status(status).set('cache-control', cache).json(value);
+      res.status(status).vary('cookie').set('cache-control', cache).json(value);
     },
   );
 
@@ -103,56 +130,109 @@ const invalid = (error: z.ZodError): ApiError => ({
   issues: error.issues.map((issue) => `${issue.path.map(String).join('.')}: ${issue.message}`),
 });
 
-/** Runs one operation on a parsed request, or answers 400 with what the schema refused. */
+/**
+ * Runs one operation for the signed-in caller on a parsed request. A caller with no session is told
+ * so before anything about the request is looked at, and a request the schema refuses gets a 400.
+ */
 const answer = async <I, T>(
   res: Response,
   cache: string,
   input: z.ZodSafeParseResult<I>,
-  run: (input: I) => Promise<Result<T, ApiError>>,
+  run: (principal: Principal, input: I) => Promise<Result<T, ApiError>>,
 ): Promise<void> => {
+  const principal = principalOf(res);
+  if (!principal.ok) return sendError(res, principal.error);
   if (!input.success) return sendError(res, invalid(input.error));
-  return send(res, 200, cache, await run(input.data));
+  return send(res, 200, cache, await run(principal.value, input.data));
 };
 
-const connectionFor = (deps: AppDeps, id: ConnectionId): Result<Connection, ApiError> =>
-  orFail(
-    deps.connections.find((connection) => connection.summary.id === id),
+/**
+ * A write has to come from the service's own pages. `SameSite=Lax` already keeps the session cookie
+ * off a cross-site POST; this refuses one outright when the browser names another origin. A request
+ * with no `Origin` header was not made by a page at all, so there is no other site it could be from.
+ */
+const sameOrigin =
+  (publicUrl: PublicUrl): RequestHandler =>
+  (req, res, next) => {
+    switch (req.method) {
+      case 'GET':
+      case 'HEAD':
+        return next();
+      default: {
+        const origin = orFail(req.get('origin'), NO_ORIGIN);
+        if (!origin.ok || origin.value === publicUrl.origin) return next();
+        return sendError(res, {
+          reason: 'invalid_request',
+          issues: [`origin: expected ${publicUrl.origin}`],
+        });
+      }
+    }
+  };
+
+const connectionFor = async (
+  deps: AppDeps,
+  principal: Principal,
+  id: ConnectionId,
+): Promise<Result<Connection, ApiError>> => {
+  const connections = await deps.connections(principal);
+  if (!connections.ok) return connections;
+  return orFail(
+    connections.value.find((connection) => connection.summary.id === id),
     { reason: 'not_found', resource: 'connection' } as const,
   );
+};
 
-const readerFor = (
+const readerFor = async (
   deps: AppDeps,
+  principal: Principal,
   connectionId: ConnectionId,
   slug: RepoSlug,
-): Result<RepoReader, ApiError> => {
-  const connection = connectionFor(deps, connectionId);
+): Promise<Result<RepoReader, ApiError>> => {
+  const connection = await connectionFor(deps, principal, connectionId);
   return connection.ok ? connection.value.repo(slug) : connection;
+};
+
+const listConnections = async (
+  deps: AppDeps,
+  principal: Principal,
+): Promise<Result<ConnectionList, ApiError>> => {
+  const connections = await deps.connections(principal);
+  return connections.ok
+    ? ok({ connections: connections.value.map((connection) => connection.summary) })
+    : connections;
 };
 
 const listRepos = async (
   deps: AppDeps,
+  principal: Principal,
   connectionId: ConnectionId,
 ): Promise<Result<RepoList, ApiError>> => {
-  const connection = connectionFor(deps, connectionId);
-  if (!connection.ok) return connection;
-  const repos = await connection.value.repos();
-  return repos.ok ? ok({ repos: repos.value }) : repos;
+  const connection = await connectionFor(deps, principal, connectionId);
+  return connection.ok ? connection.value.repos() : connection;
 };
 
 const listRefs = async (
   deps: AppDeps,
+  principal: Principal,
   input: z.infer<typeof RepoParams>,
 ): Promise<Result<RefListing, ApiError>> => {
-  const repo = readerFor(deps, input.connectionId, { owner: input.owner, name: input.name });
+  const repo = await readerFor(deps, principal, input.connectionId, {
+    owner: input.owner,
+    name: input.name,
+  });
   return repo.ok ? repo.value.refs() : repo;
 };
 
 const resolveRef = async (
   deps: AppDeps,
+  principal: Principal,
   input: z.infer<typeof ResolveInput>,
 ): Promise<Result<ResolvedRef, ApiError>> => {
   const { params, query: ref } = input;
-  const repo = readerFor(deps, params.connectionId, { owner: params.owner, name: params.name });
+  const repo = await readerFor(deps, principal, params.connectionId, {
+    owner: params.owner,
+    name: params.name,
+  });
   if (!repo.ok) return repo;
   const sha = await repo.value.resolve(ref);
   return sha.ok ? ok({ ref, sha: sha.value }) : sha;
@@ -160,32 +240,41 @@ const resolveRef = async (
 
 const readTree = async (
   deps: AppDeps,
+  principal: Principal,
   input: z.infer<typeof CommitParams>,
 ): Promise<Result<Tree, ApiError>> => {
-  const repo = readerFor(deps, input.connectionId, { owner: input.owner, name: input.name });
+  const repo = await readerFor(deps, principal, input.connectionId, {
+    owner: input.owner,
+    name: input.name,
+  });
   return repo.ok ? repo.value.tree(input.sha) : repo;
 };
 
 const readFile = async (
   deps: AppDeps,
+  principal: Principal,
   input: z.infer<typeof FileInput>,
 ): Promise<Result<FileView, ApiError>> => {
   const { params, query } = input;
-  const repo = readerFor(deps, params.connectionId, { owner: params.owner, name: params.name });
+  const repo = await readerFor(deps, principal, params.connectionId, {
+    owner: params.owner,
+    name: params.name,
+  });
   return repo.ok ? repo.value.file(params.sha, query.path) : repo;
 };
 
 /**
- * Pins a repo to the SHA the caller was looking at. The ref is resolved one more time here: if it
- * has moved since the caller read it, nothing is saved and the caller learns where it points now.
- * Past this function the ref is a label and only the SHA is ever used.
+ * Pins a repo to the SHA the caller was looking at, under the caller's own owner id. The ref is
+ * resolved one more time here: if it has moved since the caller read it, nothing is saved and the
+ * caller learns where it points now. Past this function the ref is a label and only the SHA is ever
+ * used.
  */
 const saveVersion = async (
   deps: AppDeps,
-  ownerId: OwnerId,
+  principal: Principal,
   request: SaveVersionRequest,
 ): Promise<Result<SavedVersion, ApiError>> => {
-  const repo = readerFor(deps, request.connectionId, request.repo);
+  const repo = await readerFor(deps, principal, request.connectionId, request.repo);
   if (!repo.ok) return repo;
   const current = await repo.value.resolve(request.ref);
   if (!current.ok) return current;
@@ -200,7 +289,7 @@ const saveVersion = async (
   return ok(
     await deps.versions.save({
       id: VersionId.parse(randomUUID()),
-      ownerId,
+      ownerId: principal.ownerId,
       connectionId: request.connectionId,
       repo: request.repo,
       sha: request.sha,
@@ -212,14 +301,16 @@ const saveVersion = async (
 
 const listVersions = async (
   deps: AppDeps,
-  ownerId: OwnerId,
+  principal: Principal,
 ): Promise<Result<PipelineVersionList, ApiError>> =>
-  ok({ versions: await deps.versions.list(ownerId) });
+  ok({ versions: await deps.versions.list(principal.ownerId) });
 
 const findVersion = (
   deps: AppDeps,
+  principal: Principal,
   input: z.infer<typeof VersionParams>,
-): Promise<Result<PipelineVersion, ApiError>> => deps.versions.find(input.ownerId, input.versionId);
+): Promise<Result<PipelineVersion, ApiError>> =>
+  deps.versions.find(principal.ownerId, input.versionId);
 
 const statusOfSave = (saved: SavedVersion): number => {
   switch (saved.status) {
@@ -243,23 +334,34 @@ const handleFailure: ErrorRequestHandler = (err: unknown, _req, res, next) => {
 export const createApp = (deps: AppDeps): Express => {
   const app = express();
   app.disable('x-powered-by');
+  app.use(sameOrigin(deps.auth.publicUrl));
   app.use(express.json({ limit: '16kb' }));
+  app.use('/auth', authRoutes(deps.auth));
+  app.use('/api', authenticate(deps.auth));
 
-  app.get('/api/connections', (_req, res) => {
-    const list: ConnectionList = {
-      connections: deps.connections.map((connection) => connection.summary),
-    };
-    send(res, 200, UNCACHED, ok(list));
-  });
+  app.get('/api/session', (_req, res) =>
+    answer(
+      res,
+      UNCACHED,
+      NoInput.safeParse({}),
+      async (principal): Promise<Result<Account, ApiError>> => ok({ login: principal.login }),
+    ),
+  );
+
+  app.get('/api/connections', (_req, res) =>
+    answer(res, UNCACHED, NoInput.safeParse({}), (principal) => listConnections(deps, principal)),
+  );
 
   app.get('/api/connections/:connectionId/repos', (req, res) =>
-    answer(res, BRIEFLY, ConnectionParams.safeParse(req.params), (input) =>
-      listRepos(deps, input.connectionId),
+    answer(res, BRIEFLY, ConnectionParams.safeParse(req.params), (principal, input) =>
+      listRepos(deps, principal, input.connectionId),
     ),
   );
 
   app.get('/api/connections/:connectionId/repos/:owner/:name/refs', (req, res) =>
-    answer(res, UNCACHED, RepoParams.safeParse(req.params), (input) => listRefs(deps, input)),
+    answer(res, UNCACHED, RepoParams.safeParse(req.params), (principal, input) =>
+      listRefs(deps, principal, input),
+    ),
   );
 
   app.get('/api/connections/:connectionId/repos/:owner/:name/resolve', (req, res) =>
@@ -267,36 +369,41 @@ export const createApp = (deps: AppDeps): Express => {
       res,
       UNCACHED,
       ResolveInput.safeParse({ params: req.params, query: req.query }),
-      (input) => resolveRef(deps, input),
+      (principal, input) => resolveRef(deps, principal, input),
     ),
   );
 
   app.get('/api/connections/:connectionId/repos/:owner/:name/commits/:sha/tree', (req, res) =>
-    answer(res, PINNED, CommitParams.safeParse(req.params), (input) => readTree(deps, input)),
+    answer(res, PINNED, CommitParams.safeParse(req.params), (principal, input) =>
+      readTree(deps, principal, input),
+    ),
   );
 
   app.get('/api/connections/:connectionId/repos/:owner/:name/commits/:sha/file', (req, res) =>
-    answer(res, PINNED, FileInput.safeParse({ params: req.params, query: req.query }), (input) =>
-      readFile(deps, input),
+    answer(
+      res,
+      PINNED,
+      FileInput.safeParse({ params: req.params, query: req.query }),
+      (principal, input) => readFile(deps, principal, input),
     ),
   );
 
-  app.get('/api/owners/:ownerId/pipeline-versions', (req, res) =>
-    answer(res, UNCACHED, OwnerParams.safeParse(req.params), (input) =>
-      listVersions(deps, input.ownerId),
+  app.get('/api/pipeline-versions', (_req, res) =>
+    answer(res, UNCACHED, NoInput.safeParse({}), (principal) => listVersions(deps, principal)),
+  );
+
+  app.get('/api/pipeline-versions/:versionId', (req, res) =>
+    answer(res, UNCACHED, VersionParams.safeParse(req.params), (principal, input) =>
+      findVersion(deps, principal, input),
     ),
   );
 
-  app.get('/api/owners/:ownerId/pipeline-versions/:versionId', (req, res) =>
-    answer(res, UNCACHED, VersionParams.safeParse(req.params), (input) => findVersion(deps, input)),
-  );
-
-  app.post('/api/owners/:ownerId/pipeline-versions', async (req, res) => {
-    const params = OwnerParams.safeParse(req.params);
-    if (!params.success) return sendError(res, invalid(params.error));
+  app.post('/api/pipeline-versions', async (req, res) => {
+    const principal = principalOf(res);
+    if (!principal.ok) return sendError(res, principal.error);
     const body = SaveVersionRequest.safeParse(req.body);
     if (!body.success) return sendError(res, invalid(body.error));
-    const saved = await saveVersion(deps, params.data.ownerId, body.data);
+    const saved = await saveVersion(deps, principal.value, body.data);
     if (!saved.ok) return sendError(res, saved.error);
     return send(res, statusOfSave(saved.value), UNCACHED, saved);
   });

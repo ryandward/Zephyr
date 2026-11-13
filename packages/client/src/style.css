@@ -27,6 +27,11 @@ body > header nav {
   gap: 1rem;
 }
 
+/* Who is signed in sits at the far end of the header. */
+#account {
+  margin-left: auto;
+}
+
 h1 {
   font-size: 1.25rem;
 }

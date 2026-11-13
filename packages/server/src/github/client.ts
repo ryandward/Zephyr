@@ -8,20 +8,33 @@ import {
   orFail,
   Sha,
   type ApiError,
+  type Coverage,
   type FileView,
   type Ref,
-  type RefEntry,
   type RefList,
   type RefListing,
   type Repo,
+  type RepoList,
   type RepoSlug,
   type Result,
   type Tree,
   type TreePath,
 } from '@zephyr/shared';
+import type { z } from 'zod';
+import type { Principal } from '../principal.js';
 import { toTree } from '../signals.js';
-import type { Authorize } from './authorize.js';
-import { WireContent, WireRefPage, WireRepo, WireSeconds, WireTree } from './wire.js';
+import { bearer, type Authorize } from './authorize.js';
+import type { AccessToken } from './tokens.js';
+import {
+  WireContent,
+  WireInstallationPage,
+  WireInstallationRepoPage,
+  WireRefPage,
+  WireRepo,
+  WireSeconds,
+  WireTree,
+  WireViewer,
+} from './wire.js';
 
 const API = 'https://api.github.com';
 const API_VERSION = '2022-11-28';
@@ -33,15 +46,25 @@ const SHA_MEDIA = 'application/vnd.github.sha';
 const OBJECT_MEDIA = 'application/vnd.github.object+json';
 const TIMEOUT_MS = 15_000;
 const PER_PAGE = 100;
-/** A repo with more refs than this many pages gets a truncated list, so one request cannot spend the whole rate limit. */
-const MAX_REF_PAGES = 5;
+/** A list longer than this many pages comes back truncated, so one request cannot spend the whole rate limit. */
+const MAX_PAGES = 5;
 /** Git calls a file binary when a NUL byte appears in its first 8000 bytes. The viewer uses the same rule. */
 const BINARY_SNIFF_BYTES = 8000;
 
-/** The slice of `fetch` the client uses. The real `fetch` fits it, and so does a table of recorded replies. */
+/**
+ * The slice of `fetch` the service uses. The real `fetch` fits it, and so does a table of recorded
+ * replies. Reading the API is always a GET; the one POST is the token exchange in `login.ts`.
+ */
 export type Fetch = (
   url: string,
-  init: { readonly method: 'GET'; readonly headers: Headers; readonly signal: AbortSignal },
+  init:
+    | { readonly method: 'GET'; readonly headers: Headers; readonly signal: AbortSignal }
+    | {
+        readonly method: 'POST';
+        readonly headers: Headers;
+        readonly signal: AbortSignal;
+        readonly body: string;
+      },
 ) => Promise<Response>;
 
 export type GitHubDeps = {
@@ -51,6 +74,10 @@ export type GitHubDeps = {
 };
 
 export type GitHub = {
+  /** Who the credential belongs to. Only a user access token has an answer. */
+  readonly viewer: () => Promise<Result<Principal, ApiError>>;
+  /** Every repo the credential's person can read through an installation of the GitHub App. */
+  readonly grantedRepos: () => Promise<Result<RepoList, ApiError>>;
   readonly repo: (slug: RepoSlug) => Promise<Result<Repo, ApiError>>;
   readonly refs: (slug: RepoSlug) => Promise<Result<RefListing, ApiError>>;
   readonly resolve: (slug: RepoSlug, ref: Ref) => Promise<Result<Sha, ApiError>>;
@@ -58,11 +85,16 @@ export type GitHub = {
   readonly file: (slug: RepoSlug, sha: Sha, path: TreePath) => Promise<Result<FileView, ApiError>>;
 };
 
-/** The replies a caller tells apart. Any other status is a failure nobody here handles, so `request` throws on it. */
+/**
+ * The replies a caller tells apart. `unauthorized` is GitHub refusing the credential itself: the
+ * person revoked the grant, or the token ran out between the check and the call. Any other status is
+ * a failure nobody here handles, so `request` throws on it.
+ */
 type Reply =
   | { readonly status: 'ok'; readonly response: Response }
   | { readonly status: 'not_found' }
   | { readonly status: 'unprocessable' }
+  | { readonly status: 'unauthorized' }
   | { readonly status: 'rate_limited'; readonly resetAt: string };
 
 type Missing = Extract<ApiError, { reason: 'not_found' }>['resource'];
@@ -115,6 +147,9 @@ const request = async (deps: GitHubDeps, path: string, accept: string): Promise<
     case 422:
       await response.text();
       return { status: 'unprocessable' };
+    case 401:
+      await response.text();
+      return { status: 'unauthorized' };
     case 403:
     case 429:
       return rateLimited(deps, path, response);
@@ -131,8 +166,46 @@ const found = (reply: Reply, missing: Missing): Result<Response, ApiError> => {
     case 'not_found':
     case 'unprocessable':
       return fail({ reason: 'not_found', resource: missing });
+    case 'unauthorized':
+      return fail({ reason: 'unauthenticated' });
     case 'rate_limited':
       return fail({ reason: 'rate_limited', resetAt: reply.resetAt });
+  }
+};
+
+type Paged<T> = { readonly entries: ReadonlyArray<T>; readonly coverage: Coverage };
+
+/**
+ * Reads a list GitHub serves in pages, one page after another, until a page comes back short or the
+ * cap is reached, and says which of the two ended it.
+ */
+const paged = <T>(
+  deps: GitHubDeps,
+  pathOf: (page: number) => string,
+  page: z.ZodType<ReadonlyArray<T>>,
+  missing: Missing,
+): Promise<Result<Paged<T>, ApiError>> => {
+  const from = async (
+    number: number,
+    before: ReadonlyArray<T>,
+  ): Promise<Result<Paged<T>, ApiError>> => {
+    const reply = found(await request(deps, pathOf(number), JSON_MEDIA), missing);
+    if (!reply.ok) return reply;
+    const fetched = page.parse(await reply.value.json());
+    const entries = before.concat(fetched);
+    if (fetched.length < PER_PAGE) return ok({ entries, coverage: 'complete' });
+    if (number === MAX_PAGES) return ok({ entries, coverage: 'truncated' });
+    return from(number + 1, entries);
+  };
+  return from(1, []);
+};
+
+const isComplete = (coverage: Coverage): boolean => {
+  switch (coverage) {
+    case 'complete':
+      return true;
+    case 'truncated':
+      return false;
   }
 };
 
@@ -166,21 +239,71 @@ const listRefs = (
   deps: GitHubDeps,
   slug: RepoSlug,
   collection: 'branches' | 'tags',
-): Promise<Result<RefList, ApiError>> => {
-  const from = async (
-    page: number,
-    before: ReadonlyArray<RefEntry>,
-  ): Promise<Result<RefList, ApiError>> => {
-    const path = `${repoPath(slug)}/${collection}?per_page=${PER_PAGE}&page=${page}`;
-    const reply = found(await request(deps, path, JSON_MEDIA), 'repo');
-    if (!reply.ok) return reply;
-    const fetched = WireRefPage.parse(await reply.value.json());
-    const entries = before.concat(fetched);
-    if (fetched.length < PER_PAGE) return ok({ entries, coverage: 'complete' });
-    if (page === MAX_REF_PAGES) return ok({ entries, coverage: 'truncated' });
-    return from(page + 1, entries);
-  };
-  return from(1, []);
+): Promise<Result<RefList, ApiError>> =>
+  paged(
+    deps,
+    (page) => `${repoPath(slug)}/${collection}?per_page=${PER_PAGE}&page=${page}`,
+    WireRefPage,
+    'repo',
+  );
+
+/**
+ * Asks GitHub who the credential belongs to. A token GitHub accepts always has a person behind it,
+ * so a 404 or a 422 here is a reply nobody handles.
+ */
+const getViewer = async (deps: GitHubDeps): Promise<Result<Principal, ApiError>> => {
+  const reply = await request(deps, '/user', JSON_MEDIA);
+  switch (reply.status) {
+    case 'ok':
+      return ok(WireViewer.parse(await reply.response.json()));
+    case 'unauthorized':
+      return fail({ reason: 'unauthenticated' });
+    case 'rate_limited':
+      return fail({ reason: 'rate_limited', resetAt: reply.resetAt });
+    case 'not_found':
+    case 'unprocessable':
+      throw new Error(`GitHub answered GET /user as ${reply.status}`);
+  }
+};
+
+/**
+ * Lists the installations of the GitHub App this person can reach, then the repos of each one that
+ * they can read. GitHub decides both lists from the token: the result is the App's grant intersected
+ * with the person's own access, and Zephyr keeps no list of its own to drift from it.
+ *
+ * The installations are read one after another. A person with many of them waits longer, and no
+ * single listing opens enough connections at once to trip GitHub's limit on concurrent requests.
+ */
+const listGrantedRepos = async (deps: GitHubDeps): Promise<Result<RepoList, ApiError>> => {
+  const installations = await paged(
+    deps,
+    (page) => `/user/installations?per_page=${PER_PAGE}&page=${page}`,
+    WireInstallationPage,
+    'connection',
+  );
+  if (!installations.ok) return installations;
+  const lists = await installations.value.entries.reduce<
+    Promise<Result<ReadonlyArray<Paged<Repo>>, ApiError>>
+  >(
+    async (reading, id) => {
+      const before = await reading;
+      if (!before.ok) return before;
+      const list = await paged(
+        deps,
+        (page) => `/user/installations/${id}/repositories?per_page=${PER_PAGE}&page=${page}`,
+        WireInstallationRepoPage,
+        'connection',
+      );
+      return list.ok ? ok(before.value.concat([list.value])) : list;
+    },
+    Promise.resolve(ok([])),
+  );
+  if (!lists.ok) return lists;
+  const coverages = [installations.value.coverage].concat(lists.value.map((list) => list.coverage));
+  return ok({
+    repos: lists.value.flatMap((list) => list.entries),
+    coverage: coverages.every(isComplete) ? 'complete' : 'truncated',
+  });
 };
 
 const listAllRefs = async (
@@ -219,6 +342,8 @@ const resolveRef = async (
       return fail({ reason: 'not_found', resource: 'ref' });
     case 'not_found':
       return fail({ reason: 'not_found', resource: 'repo' });
+    case 'unauthorized':
+      return fail({ reason: 'unauthenticated' });
     case 'rate_limited':
       return fail({ reason: 'rate_limited', resetAt: reply.resetAt });
   }
@@ -271,7 +396,15 @@ const getFile = async (
   }
 };
 
+/** Makes GitHub clients that read as one person each: every request of a client carries that person's token. */
+export const githubFor =
+  (deps: { readonly fetch: Fetch; readonly now: () => Date }) =>
+  (accessToken: AccessToken): GitHub =>
+    createGitHub({ fetch: deps.fetch, now: deps.now, authorize: bearer(accessToken) });
+
 export const createGitHub = (deps: GitHubDeps): GitHub => ({
+  viewer: () => getViewer(deps),
+  grantedRepos: () => listGrantedRepos(deps),
   repo: (slug) => getRepo(deps, slug),
   refs: (slug) => listAllRefs(deps, slug),
   resolve: (slug, ref) => resolveRef(deps, slug, ref),

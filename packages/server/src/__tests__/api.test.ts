@@ -23,6 +23,7 @@ import {
   github,
   githubAnnotatedTag,
   githubRnaseqFiles,
+  GRANTED,
   NF_CANARY,
   NF_CORE_RNASEQ,
   PUBLIC,
@@ -34,6 +35,7 @@ import {
   SHA_NOWHERE,
   SHA_RNASEQ,
   SHA_SLASH_BRANCH,
+  untouchable,
   WF_CLONE_VALIDATION,
   withApi,
   type Api,
@@ -45,22 +47,22 @@ const AT_A = `${REPO}/commits/${SHA_A}`;
 const recorded = <T>(run: (api: Api) => Promise<T>): Promise<T> =>
   withApi(appOver(replay(github(SHA_A)), openPipelineVersions(new DatabaseSync(':memory:'))), run);
 
-/** A GitHub that is never supposed to be asked. Any call fails the request with a 500. */
-const untouchable: Fetch = (url) => Promise.reject(new Error(`GitHub was asked for ${url}`));
-
 const unreached = <T>(run: (api: Api) => Promise<T>): Promise<T> =>
   withApi(appOver(untouchable, openPipelineVersions(new DatabaseSync(':memory:'))), run);
 
 describe('browsing a repo through the public connection', () => {
-  it('lists the connection and the repos it was configured with', () =>
+  it('lists the two connections, and the repos the public one was configured with', () =>
     recorded(async (api) => {
-      expect(await api.get('/api/connections', 200, ConnectionList)).toEqual({
-        connections: [{ id: PUBLIC, label: 'recorded GitHub' }],
-      });
+      const { connections } = await api.get('/api/connections', 200, ConnectionList);
+      expect(connections.map((connection) => [connection.id, connection.label])).toEqual([
+        [PUBLIC, 'Public repos'],
+        [GRANTED, 'Repos you granted Zephyr on GitHub'],
+      ]);
       expect(await api.get(`/api/connections/${PUBLIC}/repos`, 200, RepoList)).toEqual({
         repos: [
           { owner: 'seqeralabs', name: 'nf-canary', defaultBranch: 'main', visibility: 'public' },
         ],
+        coverage: 'complete',
       });
     }));
 
@@ -205,7 +207,7 @@ describe('a request the API refuses before GitHub is asked anything', () => {
   it('refuses a save whose body is not the request shape', () =>
     unreached(async (api) => {
       const refused = await api.post(
-        '/api/owners/anyone/pipeline-versions',
+        '/api/pipeline-versions',
         { connectionId: PUBLIC, repo: NF_CANARY, ref: { type: 'tag', name: 'v0.3.0' }, sha: 'v0.3.0' },
         400,
         ErrorBody,

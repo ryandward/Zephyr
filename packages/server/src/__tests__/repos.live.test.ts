@@ -1,12 +1,15 @@
 /**
- * The whole slice against the real GitHub API with no credential, for the three public repos the
- * service is configured with by default. `npm run test:live` runs it. One run spends about 27 of the
- * 60 requests an hour GitHub gives an anonymous address, so it is kept out of `npm test`.
+ * The browsing slice against the real GitHub API, for the three public repos the service is
+ * configured with by default. `npm run test:live` runs it. The session is the harness's own, and the
+ * GitHub calls behind it carry no credential, since a test has no person to sign in as: one run spends
+ * about 27 of the 60 requests an hour GitHub gives an anonymous address, so it is kept out of
+ * `npm test`.
  */
 import { DatabaseSync } from 'node:sqlite';
 import {
   FileView,
   must,
+  ok,
   PipelineVersion,
   RefListing,
   RepoList,
@@ -15,30 +18,46 @@ import {
   slugText,
   Tree,
 } from '@zephyr/shared';
-import type { Express } from 'express';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../app.js';
 import { readConfig } from '../config.js';
-import { publicConnection } from '../connections.js';
+import { connectionsOf } from '../connections.js';
+import { anonymous } from '../github/authorize.js';
+import { createGitHub } from '../github/client.js';
 import { openPipelineVersions } from '../store/pipeline_versions.js';
-import { OWNER, PUBLIC, withApi } from './support.js';
+import {
+  accountsOver,
+  ENVIRONMENT,
+  loginOver,
+  OWNER,
+  PUBLIC,
+  PUBLIC_URL,
+  sessionCookie,
+  TOKENS,
+  withApi,
+  type Served,
+} from './support.js';
 
-/** An empty environment, so these are the three repos the service ships configured with. */
-const config = readConfig({});
+/** Only the secrets are set, so these are the three repos the service ships configured with. */
+const config = readConfig(ENVIRONMENT);
 const now = (): Date => new Date();
 
-const liveApp = (): Express =>
-  createApp({
-    connections: [
-      publicConnection(
-        { summary: { id: PUBLIC, label: 'live GitHub' }, repos: config.publicRepos },
-        { fetch, now },
-      ),
-    ],
-    versions: openPipelineVersions(new DatabaseSync(':memory:')),
-    now,
-    clientDir: '/nonexistent',
-  });
+const liveApp = async (): Promise<Served> => {
+  const login = loginOver(fetch);
+  const accounts = accountsOver(new DatabaseSync(':memory:'), login);
+  const github = createGitHub({ fetch, now, authorize: anonymous });
+  const sessionId = await accounts.signIn(OWNER, TOKENS);
+  return {
+    app: createApp({
+      auth: { login, accounts, viewer: () => github.viewer(), publicUrl: PUBLIC_URL },
+      connections: async () => ok(connectionsOf(github, config.publicRepos)),
+      versions: openPipelineVersions(new DatabaseSync(':memory:')),
+      now,
+      clientDir: '/nonexistent',
+    }),
+    headers: [sessionCookie(sessionId)],
+  };
+};
 
 describe('the configured public repos, read from the real GitHub API', () => {
   it('lists exactly the repos the connection is configured with', () =>
@@ -80,7 +99,7 @@ describe('the configured public repos, read from the real GitHub API', () => {
         expect(FileView.options[0].parse(mainNf).text).toContain('workflow');
 
         const saved = await api.post(
-          `/api/owners/${OWNER}/pipeline-versions`,
+          '/api/pipeline-versions',
           {
             connectionId: PUBLIC,
             repo,
@@ -92,11 +111,7 @@ describe('the configured public repos, read from the real GitHub API', () => {
         );
         expect(saved.version.sha).toBe(tag.sha);
         expect(
-          await api.get(
-            `/api/owners/${OWNER}/pipeline-versions/${saved.version.id}`,
-            200,
-            PipelineVersion,
-          ),
+          await api.get(`/api/pipeline-versions/${saved.version.id}`, 200, PipelineVersion),
         ).toEqual(saved.version);
       }),
   );

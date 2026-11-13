@@ -1,8 +1,8 @@
 # Zephyr
 
-Zephyr lets a customer connect a GitHub account, read the code in their repos, and save a repo at a
-pinned commit as a pipeline version. It reads GitHub through the REST API only. It clones nothing and
-runs nothing.
+Zephyr lets a person sign in with GitHub, read the code in the repos they can reach, and save a repo
+at a pinned commit as a pipeline version. It reads GitHub through the REST API only, as the person who
+is signed in. It clones nothing and runs nothing.
 
 A saved pipeline version is a commit SHA. The branch or tag a person picked is stored beside it as a
 label and is never resolved again, so a tag that moves upstream cannot change a saved version.
@@ -13,11 +13,17 @@ The GUI is unthemed on purpose. This slice exists to prove the flow against GitH
 only does layout: the links, buttons and inputs are the browser's defaults, and the only colour comes
 from the syntax highlighter's own theme. The design comes once the flow is settled.
 
-These screenshots follow one repo, `seqeralabs/nf-canary`, from the repo list to a saved version.
+A browser with no session gets one screen, whatever address it asked for.
+
+![The sign-in screen](docs/screenshots/sign-in.png)
+
+The screenshots below follow one repo, `seqeralabs/nf-canary`, from the repo list to a saved version.
+They were captured before sign-in existed, so they still show an owner id box and a connection named
+for having no credential. Both are gone: the owner is whoever is signed in.
 
 A connection lists the repos it can see.
 
-![The repo list of the connection that uses no credential](docs/screenshots/repos.png)
+![The repo list of the public connection](docs/screenshots/repos.png)
 
 A repo lists its branches and tags, and the one you pick is resolved to a commit.
 
@@ -28,13 +34,31 @@ The button saves the repo at this commit as a pipeline version.
 
 ![The file tree and main.nf at tag v0.3.0](docs/screenshots/commit.png)
 
-Saved versions are listed per owner, each with the commit it is pinned to.
+Saved versions are listed for the person signed in, each with the commit it is pinned to.
 
-![One owner's saved pipeline versions](docs/screenshots/saved-list.png)
+![A person's saved pipeline versions](docs/screenshots/saved-list.png)
 
 Opening a saved version reads that same commit again, wherever the tag points by then.
 
 ![A saved version with nextflow.config open](docs/screenshots/saved-version-file.png)
+
+## Set it up
+
+Zephyr signs people in through a GitHub App, so it needs one before it can start.
+
+1. Register a GitHub App (your account or organization, then Settings, Developer settings, GitHub
+   Apps, New GitHub App).
+   - Callback URL: `http://127.0.0.1:8787/auth/github/callback`. Add
+     `http://localhost:5173/auth/github/callback` as a second one if you will use `npm run dev`.
+   - Leave "Expire user authorization tokens" on. Zephyr refuses a token it cannot rotate.
+   - Leave "Request user authorization (OAuth) during installation" off, and turn the webhook off.
+     Zephyr uses neither.
+   - Repository permissions: Contents, read-only. GitHub adds Metadata, read-only, by itself.
+2. On the App's page, copy the Client ID and generate a client secret.
+3. Copy `.env.example` to `.env` and fill in the Client ID, the client secret, and a key made with
+   `openssl rand -base64 32`.
+4. To browse private repos, install the App on the account or organization that owns them and pick
+   the repos to grant. Public repos need no installation.
 
 ## Run it
 
@@ -45,7 +69,9 @@ npm install
 npm run dev        # API on http://127.0.0.1:8787, GUI on http://localhost:5173
 ```
 
-or build once and let the service serve the GUI itself:
+`npm run dev` serves the GUI on its own port, so set `ZEPHYR_PUBLIC_URL=http://localhost:5173` in
+`.env` for it. Or build once and let the service serve the GUI itself, which is what the default
+`ZEPHYR_PUBLIC_URL` expects:
 
 ```sh
 npm run build
@@ -56,54 +82,103 @@ npm start          # API and GUI on http://127.0.0.1:8787
 
 ```sh
 npm test           # replays GitHub replies recorded from seqeralabs/nf-canary; no network
-npm run test:live  # the same flow against the real GitHub API for the three default repos
+npm run test:live  # the browsing flow against the real GitHub API for the three default repos
 npm run typecheck
 ```
+
+`npm test` needs no GitHub App. GitHub's half of a login is hand-written from its documented replies,
+because recording a real one would mean committing a real person's tokens. The replies for the granted
+repo list are hand-written for the same reason, and have not yet met a live installation.
 
 `npm run test:live` uses no credential, and one run spends about 27 of the 60 requests an hour GitHub
 allows an anonymous address.
 
 ## Configuration
 
-| Variable              | Default                                                                  | Meaning                                              |
-| --------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------- |
-| `HOST`                | `127.0.0.1`                                                              | Interface to listen on. The API has no login.        |
-| `PORT`                | `8787`                                                                   | Port to listen on.                                   |
-| `ZEPHYR_DB_PATH`      | `data/zephyr.sqlite`                                                     | SQLite file that holds saved pipeline versions.      |
-| `ZEPHYR_PUBLIC_REPOS` | `epi2me-labs/wf-clone-validation,seqeralabs/nf-canary,nf-core/rnaseq`    | The repos the anonymous connection can see.          |
+| Variable                   | Default                                                               | Meaning                                                                    |
+| -------------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `GITHUB_APP_CLIENT_ID`     | none, required                                                        | The Client ID of the GitHub App people sign in through.                    |
+| `GITHUB_APP_CLIENT_SECRET` | none, required                                                        | A client secret of that App.                                               |
+| `ZEPHYR_TOKEN_KEY`         | none, required                                                        | 32 random bytes in base64. Every stored GitHub token is sealed under it.   |
+| `ZEPHYR_PUBLIC_URL`        | `http://127.0.0.1:8787`                                               | The address people type. Plain http is accepted on a loopback address only. |
+| `HOST`                     | `127.0.0.1`                                                           | Interface to listen on.                                                    |
+| `PORT`                     | `8787`                                                                | Port to listen on.                                                         |
+| `ZEPHYR_DB_PATH`           | `data/zephyr.sqlite`                                                  | SQLite file that holds saved versions, sessions and sealed tokens.         |
+| `ZEPHYR_PUBLIC_REPOS`      | `epi2me-labs/wf-clone-validation,seqeralabs/nf-canary,nf-core/rnaseq` | The public repos listed for everyone.                                      |
+
+`npm start` and `npm run dev` read `.env` when it exists. The service stops at startup, naming the
+variable, when a required one is missing or malformed.
 
 ## Layout
 
 - `packages/shared`: the API's schemas and types, used by the server and the GUI alike.
-- `packages/server`: the JSON API. `src/github` is the only code that talks to GitHub,
-  `src/store` is the only code that touches the database.
+- `packages/server`: the JSON API. `src/github` is the only code that talks to GitHub, `src/store` is
+  the only code that touches the database, and `src/auth.ts` is the only place a request's identity is
+  decided.
 - `packages/client`: a thin GUI over the API. Vanilla TypeScript, plain HTML, no framework.
 
 ## API
 
-Every path below starts with `/api`. Errors come back as `{ "error": { "reason": ... } }`.
+Every path below starts with `/api` and needs a session. Errors come back as
+`{ "error": { "reason": ... } }`, and a request with no session gets `401` with `unauthenticated`.
 
 | Method and path                                                             | Answers                                                    |
 | --------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| `GET /connections`                                                          | The connections the service has.                           |
-| `GET /connections/:connectionId/repos`                                      | The repos a connection can see.                            |
+| `GET /session`                                                              | Who is signed in.                                          |
+| `GET /connections`                                                          | The connections the signed-in person has.                  |
+| `GET /connections/:connectionId/repos`                                      | The repos a connection lists.                              |
 | `GET /connections/:connectionId/repos/:owner/:name/refs`                    | Branches and tags, each with the commit it points at.      |
 | `GET /connections/:connectionId/repos/:owner/:name/resolve?type=&name=`     | The commit SHA a branch or tag points at right now.        |
 | `GET /connections/:connectionId/repos/:owner/:name/commits/:sha/tree`       | The whole file tree at a commit, with the pipeline flags.  |
 | `GET /connections/:connectionId/repos/:owner/:name/commits/:sha/file?path=` | One file at a commit, as text.                             |
-| `GET /owners/:ownerId/pipeline-versions`                                    | An owner's saved versions.                                 |
-| `POST /owners/:ownerId/pipeline-versions`                                   | Saves `{ connectionId, repo, ref, sha }` as a version.     |
-| `GET /owners/:ownerId/pipeline-versions/:versionId`                         | One saved version.                                         |
+| `GET /pipeline-versions`                                                    | The signed-in person's saved versions.                     |
+| `POST /pipeline-versions`                                                   | Saves `{ connectionId, repo, ref, sha }` as a version.     |
+| `GET /pipeline-versions/:versionId`                                         | One of their saved versions.                               |
 
-`:ownerId` is opaque: the service stores it and filters by it and never interprets it.
+No path or body names an owner. A saved version belongs to whoever the session says is calling, so
+there is no owner id for a caller to get wrong or to borrow.
+
+A person has two connections. `public` lists the repos in `ZEPHYR_PUBLIC_REPOS` and reads no others.
+`github` lists the repos their accounts granted the GitHub App, and GitHub is its only gate: the list
+is the one GitHub computes from the person's token, and a repo they cannot read answers `404`.
 
 A save sends the SHA the caller was looking at together with the ref it came from. The service saves
 only when that ref still resolves to that SHA; otherwise it answers `409` with `ref_moved` and the SHA
 the ref points at now.
 
+Three more routes sit outside `/api`, and a browser visits them directly:
+
+| Method and path             | Does                                                                    |
+| --------------------------- | ----------------------------------------------------------------------- |
+| `GET /auth/github`          | Sends the browser to GitHub's page to grant access.                     |
+| `GET /auth/github/callback` | Where GitHub sends it back. Starts the session and redirects to `/`.    |
+| `POST /auth/logout`         | Ends the session and redirects to `/`.                                  |
+
 ## Authentication
 
-Every GitHub request gets its credential from one function type, `Authorize`, in
-`packages/server/src/github/authorize.ts`. Today the only implementation is `anonymous`, which reads
-public repos with no token. A GitHub App installation is a second implementation of the same type plus
-a second kind of connection in `packages/server/src/connections.ts`.
+A person proves who they are to GitHub and never to Zephyr. The sign-in link sends them to GitHub's
+own page with a random `state` and a PKCE challenge; GitHub sends them back with a code; and the
+service trades that code, with its client secret and the PKCE verifier, for a user access token and a
+refresh token. It then asks GitHub whose token that is, and that answer, GitHub's numeric id for the
+person, is the owner every saved version is filed under.
+
+The browser never holds a token. It holds an opaque session id in a cookie that is `HttpOnly` and
+`SameSite=Lax`, and `Secure` under the `__Host-` prefix whenever the service is on https. A write also
+has to carry the service's own `Origin`.
+
+The tokens live in `packages/server/src/store/accounts.ts` and nowhere else. Each one is sealed with
+AES-256-GCM under `ZEPHYR_TOKEN_KEY` and bound to its owner and its column, so a sealed token copied
+into another row cannot be opened, and a session is stored as the SHA-256 of its id. A copy of the
+database holds nothing GitHub or the service would accept. None of it is a system of record either:
+signing in again replaces every token, and a saved version is a SHA that needs none.
+
+Every GitHub request for a signed-in person carries that person's own token, through the one function
+type `Authorize` in `packages/server/src/github/authorize.ts`. GitHub answers with their permissions
+intersected with what the App was granted, and bills their rate limit of 5,000 requests an hour, where
+an anonymous server shared 60. An access token lasts 8 hours. A request that finds it within five
+minutes of expiry trades the refresh token for a new pair first, and since GitHub retires a refresh
+token the moment it is used, every request for the same person waits on that one exchange.
+
+When GitHub refuses the refresh token, the grant is gone, and the person's tokens and every session of
+theirs are deleted with it. The single-flight refresh is per process: running more than one instance
+of the service against one database needs that exchange moved behind a lock in the database first.

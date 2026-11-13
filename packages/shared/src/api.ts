@@ -11,16 +11,27 @@ export const Sha = z
   .brand<'Sha'>();
 export type Sha = z.infer<typeof Sha>;
 
-/** Names one way of reaching GitHub: today the anonymous public connection, later one App installation. */
+/**
+ * Names one way the signed-in person reaches GitHub: the configured list of public repos, or the
+ * repos their accounts granted the GitHub App.
+ */
 export const ConnectionId = z
   .string()
   .regex(/^[a-z0-9][a-z0-9-]{0,63}$/, 'expected a lowercase connection id')
   .brand<'ConnectionId'>();
 export type ConnectionId = z.infer<typeof ConnectionId>;
 
-/** Whoever a saved record belongs to. Zephyr stores it and filters by it and never interprets it. */
+/**
+ * Whoever a saved record belongs to. The service derives it from the signed-in session, as the
+ * provider's name and the provider's own id for the person (`github:583231`), and no request ever
+ * supplies it. Zephyr stores it and filters by it and never interprets it.
+ */
 export const OwnerId = z.string().min(1).max(200).brand<'OwnerId'>();
 export type OwnerId = z.infer<typeof OwnerId>;
+
+/** The signed-in person, as the GUI shows them. */
+export const Account = z.object({ login: z.string().min(1).max(100) });
+export type Account = z.infer<typeof Account>;
 
 export const VersionId = z.uuid().brand<'VersionId'>();
 export type VersionId = z.infer<typeof VersionId>;
@@ -89,7 +100,12 @@ export const TreePath = z
   .brand<'TreePath'>();
 export type TreePath = z.infer<typeof TreePath>;
 
-export const ConnectionSummary = z.object({ id: ConnectionId, label: z.string() });
+/** `whenEmpty` is what the GUI says under the label when the connection lists no repos, which is how a person learns what would fill it. */
+export const ConnectionSummary = z.object({
+  id: ConnectionId,
+  label: z.string(),
+  whenEmpty: z.string(),
+});
 export type ConnectionSummary = z.infer<typeof ConnectionSummary>;
 
 export const ConnectionList = z.object({ connections: z.array(ConnectionSummary).readonly() });
@@ -103,15 +119,15 @@ export const Repo = z.object({
 });
 export type Repo = z.infer<typeof Repo>;
 
-export const RepoList = z.object({ repos: z.array(Repo).readonly() });
+/** `truncated` says the service stopped paging GitHub at its cap, so the list is a prefix and not the whole set. */
+export const Coverage = z.enum(['complete', 'truncated']);
+export type Coverage = z.infer<typeof Coverage>;
+
+export const RepoList = z.object({ repos: z.array(Repo).readonly(), coverage: Coverage });
 export type RepoList = z.infer<typeof RepoList>;
 
 export const RefEntry = z.object({ name: RefName, sha: Sha });
 export type RefEntry = z.infer<typeof RefEntry>;
-
-/** `truncated` says the service stopped paging GitHub at its cap, so the list is a prefix and not the whole set. */
-export const Coverage = z.enum(['complete', 'truncated']);
-export type Coverage = z.infer<typeof Coverage>;
 
 export const RefList = z.object({ entries: z.array(RefEntry).readonly(), coverage: Coverage });
 export type RefList = z.infer<typeof RefList>;
@@ -203,8 +219,13 @@ export const SavedVersion = z.object({
 });
 export type SavedVersion = z.infer<typeof SavedVersion>;
 
+/**
+ * `unauthenticated` covers every way a caller is not signed in: no session, a session that expired or
+ * was signed out, and a GitHub grant the person revoked. Each one has the same answer, signing in again.
+ */
 export const ApiError = z.discriminatedUnion('reason', [
   z.object({ reason: z.literal('invalid_request'), issues: z.array(z.string()).readonly() }),
+  z.object({ reason: z.literal('unauthenticated') }),
   z.object({
     reason: z.literal('not_found'),
     resource: z.enum(['route', 'connection', 'repo', 'ref', 'commit', 'file', 'pipeline_version']),

@@ -3,6 +3,7 @@
  * A reply the schema refuses is thrown, and the page says it failed instead of drawing half of it.
  */
 import {
+  Account,
   ConnectionList,
   ErrorBody,
   fail,
@@ -17,7 +18,6 @@ import {
   Tree,
   type ApiError,
   type ConnectionId,
-  type OwnerId,
   type Ref,
   type RepoSlug,
   type Result,
@@ -44,14 +44,17 @@ const get = async <S extends z.ZodType>(
 const repoUrl = (connectionId: ConnectionId, repo: RepoSlug): string =>
   `/api/connections/${connectionId}/repos/${repo.owner}/${repo.name}`;
 
-const versionsUrl = (ownerId: OwnerId): string =>
-  `/api/owners/${encodeURIComponent(ownerId)}/pipeline-versions`;
+/** The signed-in person's own saved versions. The session cookie says whose, so the address does not. */
+const VERSIONS_URL = '/api/pipeline-versions';
 
 const queryOf = (pairs: ReadonlyArray<readonly [string, string]>): string => {
   const params = new URLSearchParams();
   pairs.forEach(([name, value]) => params.append(name, value));
   return params.toString();
 };
+
+/** Who is signed in. A browser with no session gets `unauthenticated`, as it would from any other call. */
+export const whoAmI = (): Promise<Result<Account, ApiError>> => get('/api/session', Account);
 
 export const listConnections = (): Promise<Result<ConnectionList, ApiError>> =>
   get('/api/connections', ConnectionList);
@@ -92,21 +95,17 @@ export const readFile = (
 ): Promise<Result<FileView, ApiError>> =>
   get(`${repoUrl(connectionId, repo)}/commits/${sha}/file?${queryOf([['path', path]])}`, FileView);
 
-export const listVersions = (ownerId: OwnerId): Promise<Result<PipelineVersionList, ApiError>> =>
-  get(versionsUrl(ownerId), PipelineVersionList);
+export const listVersions = (): Promise<Result<PipelineVersionList, ApiError>> =>
+  get(VERSIONS_URL, PipelineVersionList);
 
-export const findVersion = (
-  ownerId: OwnerId,
-  versionId: VersionId,
-): Promise<Result<PipelineVersion, ApiError>> =>
-  get(`${versionsUrl(ownerId)}/${versionId}`, PipelineVersion);
+export const findVersion = (versionId: VersionId): Promise<Result<PipelineVersion, ApiError>> =>
+  get(`${VERSIONS_URL}/${versionId}`, PipelineVersion);
 
 export const saveVersion = async (
-  ownerId: OwnerId,
   request: SaveVersionRequest,
 ): Promise<Result<SavedVersion, ApiError>> =>
   read(
-    await fetch(versionsUrl(ownerId), {
+    await fetch(VERSIONS_URL, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(request),

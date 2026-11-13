@@ -17,21 +17,22 @@ import {
 import { describe, expect, it } from 'vitest';
 import { openPipelineVersions } from '../store/pipeline_versions.js';
 import {
+  appAs,
   appOver,
   github,
   NF_CANARY,
-  OWNER,
   PUBLIC,
   replay,
   SHA_A,
   SHA_B,
+  SOMEONE_ELSE,
   withApi,
 } from './support.js';
 
 const TAG: Ref = { type: 'tag', name: 'v0.3.0' };
 const REPO = `/api/connections/${PUBLIC}/repos/${NF_CANARY.owner}/${NF_CANARY.name}`;
 const RESOLVE_TAG = `${REPO}/resolve?type=tag&name=v0.3.0`;
-const VERSIONS = `/api/owners/${OWNER}/pipeline-versions`;
+const VERSIONS = '/api/pipeline-versions';
 
 const treeAt = (sha: Sha): string => `${REPO}/commits/${sha}/tree`;
 const saveAt = (sha: Sha): unknown => ({ connectionId: PUBLIC, repo: NF_CANARY, ref: TAG, sha });
@@ -121,13 +122,20 @@ describe('a saved pipeline version', () => {
       expect(again).toEqual({ status: 'existing', version: first.version });
       expect((await api.get(VERSIONS, 200, PipelineVersionList)).versions).toEqual([first.version]);
 
-      // Another owner pinning the same commit gets a record of their own, and sees only that one.
-      const theirs = await api.post('/api/owners/someone-else/pipeline-versions', saveAt(SHA_A), 201, SavedVersion);
-      expect(theirs.version.id).not.toBe(first.version.id);
-      expect(
-        (await api.get('/api/owners/someone-else/pipeline-versions', 200, PipelineVersionList)).versions,
-      ).toEqual([theirs.version]);
-      await api.get(`/api/owners/someone-else/pipeline-versions/${first.version.id}`, 404, ErrorBody);
+      // Someone else signed in over the same store pins the same commit. They get a record of their
+      // own and see only that one: no request names an owner, so there is no id of the first owner's
+      // for them to put in a URL.
+      const elsewhere = appAs(SOMEONE_ELSE, [NF_CANARY], replay(github(SHA_A)), versions);
+      await withApi(elsewhere, async (other) => {
+        const theirs = await other.post(VERSIONS, saveAt(SHA_A), 201, SavedVersion);
+        expect(theirs.version.id).not.toBe(first.version.id);
+        expect(theirs.version.ownerId).toBe(SOMEONE_ELSE.ownerId);
+        expect((await other.get(VERSIONS, 200, PipelineVersionList)).versions).toEqual([
+          theirs.version,
+        ]);
+        await other.get(`${VERSIONS}/${first.version.id}`, 404, ErrorBody);
+      });
+      expect((await api.get(VERSIONS, 200, PipelineVersionList)).versions).toEqual([first.version]);
     });
   });
 });

@@ -1,24 +1,26 @@
 /**
- * The screens: a repo list, a branch and tag picker, a file tree beside a code pane, and the saved
- * versions. Each one fetches what it shows from the JSON API and returns plain DOM nodes.
+ * The screens: signing in, a repo list, a branch and tag picker, a file tree beside a code pane, and
+ * the saved versions. Each one fetches what it shows from the JSON API and returns plain DOM nodes.
  */
 import {
   fold,
   foldOption,
   none,
-  OwnerId,
   slugText,
   some,
   TreePath,
+  type Account,
   type ApiError,
   type ConnectionId,
+  type ConnectionSummary,
+  type Coverage,
   type FileView,
   type Option,
   type PipelineVersion,
   type Ref,
-  type RefList,
   type RefListing,
   type Repo,
+  type RepoList,
   type RepoSlug,
   type Sha,
   type Tree,
@@ -36,12 +38,16 @@ import {
 } from './api.js';
 import { codePane } from './code.js';
 import { el, group, link, type Attributes } from './dom.js';
-import { href, LOCAL_OWNER, refParam, type Location } from './location.js';
+import { href, refParam, type Location } from './location.js';
 import { fileTree } from './tree.js';
 
 const MAIN_NF = TreePath.parse('main.nf');
 const NEXTFLOW_CONFIG = TreePath.parse('nextflow.config');
 const NEXTFLOW_SCHEMA = TreePath.parse('nextflow_schema.json');
+
+/** The service's own address that sends a browser to GitHub's sign-in page. It is a plain link, not an API call. */
+const SIGN_IN = '/auth/github';
+const SIGN_OUT = '/auth/logout';
 
 const shortSha = (sha: Sha): string => sha.slice(0, 10);
 
@@ -49,6 +55,8 @@ const describe = (error: ApiError): string => {
   switch (error.reason) {
     case 'invalid_request':
       return `The request was refused: ${error.issues.join('; ')}`;
+    case 'unauthenticated':
+      return 'You are signed out, or GitHub no longer honours the access you granted.';
     case 'not_found':
       return `That ${error.resource.replace('_', ' ')} was not found.`;
     case 'not_a_file':
@@ -65,7 +73,69 @@ const describe = (error: ApiError): string => {
   }
 };
 
-const alert = (error: ApiError): HTMLElement => el('p', [['role', 'alert']], [describe(error)]);
+/** Says what went wrong. The one failure a person fixes from here, being signed out, comes with the link that fixes it. */
+const alert = (error: ApiError): HTMLElement => {
+  switch (error.reason) {
+    case 'unauthenticated':
+      return el(
+        'p',
+        [['role', 'alert']],
+        [describe(error), ' ', link(SIGN_IN, ['Sign in with GitHub'])],
+      );
+    case 'invalid_request':
+    case 'not_found':
+    case 'not_a_file':
+    case 'rate_limited':
+    case 'ref_moved':
+    case 'internal':
+      return el('p', [['role', 'alert']], [describe(error)]);
+  }
+};
+
+/**
+ * What a browser with no session is shown in place of every screen. Any other failure to learn who
+ * is signed in is reported as the failure it is.
+ */
+export const signedOutView = (error: ApiError): Node => {
+  switch (error.reason) {
+    case 'unauthenticated':
+      return el(
+        'section',
+        [],
+        [
+          el('h2', [], ['Sign in']),
+          el(
+            'p',
+            [],
+            [
+              'Zephyr reads repos through GitHub with your own permissions. You sign in on ' +
+                "GitHub's page, so Zephyr never sees your password, and you can take the access " +
+                'back in your GitHub settings at any time.',
+            ],
+          ),
+          el('p', [], [link(SIGN_IN, ['Sign in with GitHub'])]),
+        ],
+      );
+    case 'invalid_request':
+    case 'not_found':
+    case 'not_a_file':
+    case 'rate_limited':
+    case 'ref_moved':
+    case 'internal':
+      return alert(error);
+  }
+};
+
+/** Who is signed in, beside the button that signs them out. The button is a plain form post. */
+export const accountBar = (account: Account): Node =>
+  el(
+    'form',
+    [
+      ['method', 'post'],
+      ['action', SIGN_OUT],
+    ],
+    [`Signed in as ${account.login} `, el('button', [['type', 'submit']], ['Sign out'])],
+  );
 
 const commitCode = (sha: Sha): HTMLElement => el('code', [['title', sha]], [shortSha(sha)]);
 
@@ -81,6 +151,27 @@ const repoItem = (connectionId: ConnectionId, repo: Repo): HTMLElement =>
     ],
   );
 
+const coverageNote = (coverage: Coverage, listed: number, noun: string): ReadonlyArray<Node> => {
+  switch (coverage) {
+    case 'complete':
+      return [];
+    case 'truncated':
+      return [el('p', [['role', 'status']], [`Only the first ${listed} ${noun} are listed.`])];
+  }
+};
+
+const repoList = (connection: ConnectionSummary, list: RepoList): Node =>
+  list.repos.length === 0
+    ? el('p', [], [connection.whenEmpty])
+    : group([
+        el(
+          'ul',
+          [],
+          list.repos.map((repo) => repoItem(connection.id, repo)),
+        ),
+        group(coverageNote(list.coverage, list.repos.length, 'repos')),
+      ]);
+
 export const reposView = async (): Promise<Node> => {
   const connections = await listConnections();
   if (!connections.ok) return alert(connections.error);
@@ -91,15 +182,8 @@ export const reposView = async (): Promise<Node> => {
         [],
         [
           el('h3', [], [connection.label]),
-          fold<{ readonly repos: ReadonlyArray<Repo> }, ApiError, Node>(
-            await listRepos(connection.id),
-            alert,
-            (list) =>
-              el(
-                'ul',
-                [],
-                list.repos.map((repo) => repoItem(connection.id, repo)),
-              ),
+          fold<RepoList, ApiError, Node>(await listRepos(connection.id), alert, (list) =>
+            repoList(connection, list),
           ),
         ],
       ),
@@ -118,17 +202,6 @@ const refOption = (ref: Ref, selected: Ref): HTMLElement => {
         ]
       : [['value', value]];
   return el('option', attributes, [ref.name]);
-};
-
-const coverageNote = (list: RefList, noun: string): ReadonlyArray<Node> => {
-  switch (list.coverage) {
-    case 'complete':
-      return [];
-    case 'truncated':
-      return [
-        el('p', [['role', 'status']], [`Only the first ${list.entries.length} ${noun} are listed.`]),
-      ];
-  }
 };
 
 const picker = (
@@ -186,8 +259,8 @@ const picker = (
       ),
       ' ',
       el('button', [['type', 'submit']], ['Open']),
-      group(coverageNote(refs.branches, 'branches')),
-      group(coverageNote(refs.tags, 'tags')),
+      group(coverageNote(refs.branches.coverage, refs.branches.entries.length, 'branches')),
+      group(coverageNote(refs.tags.coverage, refs.tags.entries.length, 'tags')),
     ],
   );
 
@@ -290,18 +363,13 @@ const browser = async (browse: Browse): Promise<Node> => {
   );
 };
 
+/** Saves the commit on the page under whoever is signed in. The form names no owner, so it cannot name the wrong one. */
 const saveForm = (location: Extract<Location, { view: 'commit' }>): HTMLElement => {
-  const owner = document.createElement('input');
-  owner.setAttribute('name', 'owner');
-  owner.setAttribute('value', LOCAL_OWNER);
-  owner.setAttribute('required', '');
   const outcome = el('output', [], []);
   const form = el(
     'form',
     [['class', 'save']],
     [
-      el('label', [], ['Owner id ', owner]),
-      ' ',
       el(
         'button',
         [['type', 'submit']],
@@ -312,9 +380,7 @@ const saveForm = (location: Extract<Location, { view: 'commit' }>): HTMLElement 
   );
 
   const save = async (): Promise<void> => {
-    const ownerId = OwnerId.safeParse(owner.value.trim());
-    if (!ownerId.success) return outcome.replaceChildren('Type an owner id first.');
-    const saved = await saveVersion(ownerId.data, {
+    const saved = await saveVersion({
       connectionId: location.connectionId,
       repo: location.repo,
       ref: location.ref,
@@ -336,7 +402,7 @@ const saveForm = (location: Extract<Location, { view: 'commit' }>): HTMLElement 
             [`Open ${location.ref.name} again`],
           ),
         ),
-      () => window.location.assign(href({ view: 'saved', ownerId: ownerId.data })),
+      () => window.location.assign(href({ view: 'saved' })),
     );
   };
 
@@ -408,44 +474,6 @@ export const refView = async (location: Extract<Location, { view: 'ref' }>): Pro
   });
 };
 
-const ownerForm = (ownerId: OwnerId): HTMLElement =>
-  el(
-    'form',
-    [
-      ['method', 'get'],
-      ['action', '/'],
-    ],
-    [
-      el(
-        'input',
-        [
-          ['type', 'hidden'],
-          ['name', 'view'],
-          ['value', 'saved'],
-        ],
-        [],
-      ),
-      el(
-        'label',
-        [],
-        [
-          'Owner id ',
-          el(
-            'input',
-            [
-              ['name', 'owner'],
-              ['value', ownerId],
-              ['required', ''],
-            ],
-            [],
-          ),
-        ],
-      ),
-      ' ',
-      el('button', [['type', 'submit']], ['Show']),
-    ],
-  );
-
 const versionRow = (version: PipelineVersion): HTMLElement =>
   el(
     'tr',
@@ -459,15 +487,7 @@ const versionRow = (version: PipelineVersion): HTMLElement =>
         'td',
         [],
         [
-          link(
-            href({
-              view: 'version',
-              ownerId: version.ownerId,
-              versionId: version.id,
-              open: none,
-            }),
-            ['Open'],
-          ),
+          link(href({ view: 'version', versionId: version.id, open: none }), ['Open']),
         ],
       ),
     ],
@@ -475,7 +495,7 @@ const versionRow = (version: PipelineVersion): HTMLElement =>
 
 const versionsTable = (versions: ReadonlyArray<PipelineVersion>): HTMLElement =>
   versions.length === 0
-    ? el('p', [], ['This owner has saved nothing yet.'])
+    ? el('p', [], ['You have saved nothing yet.'])
     : el(
         'table',
         [],
@@ -497,14 +517,13 @@ const versionsTable = (versions: ReadonlyArray<PipelineVersion>): HTMLElement =>
         ],
       );
 
-export const savedView = async (ownerId: OwnerId): Promise<Node> => {
-  const list = await listVersions(ownerId);
+export const savedView = async (): Promise<Node> => {
+  const list = await listVersions();
   return el(
     'section',
     [],
     [
       el('h2', [], ['Saved pipeline versions']),
-      ownerForm(ownerId),
       fold<{ readonly versions: ReadonlyArray<PipelineVersion> }, ApiError, Node>(
         list,
         alert,
@@ -517,7 +536,7 @@ export const savedView = async (ownerId: OwnerId): Promise<Node> => {
 export const versionView = async (
   location: Extract<Location, { view: 'version' }>,
 ): Promise<Node> => {
-  const found = await findVersion(location.ownerId, location.versionId);
+  const found = await findVersion(location.versionId);
   if (!found.ok) return alert(found.error);
   const version = found.value;
   return group([
@@ -545,12 +564,7 @@ export const versionView = async (
       sha: version.sha,
       open: location.open,
       linkTo: (path) =>
-        href({
-          view: 'version',
-          ownerId: location.ownerId,
-          versionId: location.versionId,
-          open: some(path),
-        }),
+        href({ view: 'version', versionId: location.versionId, open: some(path) }),
     }),
   ]);
 };

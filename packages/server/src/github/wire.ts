@@ -4,6 +4,8 @@
  */
 import { RefEntry, RefName, Repo, Sha, TreeEntry, TreePath } from '@zephyr/shared';
 import { z } from 'zod';
+import { Principal } from '../principal.js';
+import { AccessToken, RefreshToken } from './tokens.js';
 
 export const WireRepo = z
   .object({
@@ -78,6 +80,54 @@ export const WireContent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('submodule') }),
 ]);
 export type WireContent = z.infer<typeof WireContent>;
+
+/**
+ * `GET /user` under a user access token: who the token belongs to. GitHub's numeric id never changes
+ * and a login can, so the id is what an owner is keyed by.
+ */
+export const WireViewer = z
+  .object({ id: z.number().int().positive(), login: z.string() })
+  .transform((viewer) => ({ ownerId: `github:${viewer.id}`, login: viewer.login }))
+  .pipe(Principal);
+
+/** One page of `GET /user/installations`: the App installations the signed-in person can reach. */
+export const WireInstallationPage = z
+  .object({ installations: z.array(z.object({ id: z.number().int().positive() })).readonly() })
+  .transform((page): ReadonlyArray<number> => page.installations.map((installation) => installation.id));
+
+/** One page of `GET /user/installations/{id}/repositories`: the repos of one installation this person can read. */
+export const WireInstallationRepoPage = z
+  .object({ repositories: z.array(WireRepo).readonly() })
+  .transform((page): ReadonlyArray<Repo> => page.repositories);
+
+/** How long a grant lasts, as GitHub counts it: whole seconds from the moment it answered. */
+const WireLifetime = z.number().int().positive();
+
+/**
+ * `POST https://github.com/login/oauth/access_token`. GitHub answers 200 whether or not it issued
+ * anything, so the body alone says which happened: a pair of expiring tokens, a single token that
+ * never expires (the App has token expiration turned off), or a refusal with its reason.
+ */
+export const WireGrant = z.union([
+  z
+    .object({
+      access_token: AccessToken,
+      expires_in: WireLifetime,
+      refresh_token: RefreshToken,
+      refresh_token_expires_in: WireLifetime,
+    })
+    .transform((grant) => ({
+      grant: 'issued' as const,
+      accessToken: grant.access_token,
+      accessSeconds: grant.expires_in,
+      refreshToken: grant.refresh_token,
+      refreshSeconds: grant.refresh_token_expires_in,
+    })),
+  z.object({ access_token: z.string() }).transform(() => ({ grant: 'unexpiring' as const })),
+  z
+    .object({ error: z.string() })
+    .transform((refusal) => ({ grant: 'refused' as const, error: refusal.error })),
+]);
 
 /** A header that counts whole seconds: `x-ratelimit-reset` as an epoch second, `retry-after` as a wait. */
 export const WireSeconds = z
