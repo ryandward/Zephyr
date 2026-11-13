@@ -1,0 +1,17 @@
+# Dependencies
+node_modules
+
+# Build output
+dist/
+*.tsbuildinfo
+
+# The SQLite file that holds saved pipeline versions
+data/
+
+# Environment
+.env
+
+# OS and editors
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,22 @@
+{
+  "name": "@zephyr/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "watch": "tsc -p tsconfig.build.json --watch --preserveWatchOutput",
+    "start": "node dist/server.js"
+  },
+  "dependencies": {
+    "@zephyr/shared": "*",
+    "express": "^5.1.0",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@tsconfig/node24": "^24.0.5",
+    "@types/express": "^5.0.0",
+    "@types/node": "^24.19.1",
+    "typescript": "^6.0.3"
+  }
+}

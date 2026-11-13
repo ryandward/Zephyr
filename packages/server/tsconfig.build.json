@@ -1,0 +1,5 @@
+{
+  // What `npm run build` emits: the service without its tests. `tsconfig.json` still type-checks both.
+  "extends": "./tsconfig.json",
+  "exclude": ["src/__tests__", "src/**/*.test.ts"]
+}
