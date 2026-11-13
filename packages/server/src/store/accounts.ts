@@ -111,7 +111,8 @@ export type Accounts = {
   readonly principal: (sessionId: SessionId) => Promise<Result<Principal, Unauthenticated>>;
   /**
    * An access token for the owner that stays good for the length of a request. A token close to its
-   * expiry is refreshed first, once, however many requests ask while that refresh is under way.
+   * expiry is refreshed first, once in this process however many requests ask while that refresh is
+   * under way.
    */
   readonly accessToken: (ownerId: OwnerId) => Promise<Result<AccessToken, Unauthenticated>>;
   /** Ends one browser's session, and forgets the owner's tokens when it was their last one. */
@@ -138,13 +139,18 @@ export const openAccounts = (db: DatabaseSync, deps: AccountsDeps): Accounts => 
       refresh_token = excluded.refresh_token,
       refresh_expires_at = excluded.refresh_expires_at
   `);
+  const credentialsByOwner = db.prepare(`SELECT * FROM github_credentials WHERE owner_id = ?`);
+  // The two writes that follow a read name the row that was read, by the sealed refresh token it
+  // held. Every sign-in seals its tokens afresh, so a row a sign-in has since replaced holds other
+  // bytes, and neither statement touches it.
   const rotateCredentials = db.prepare(`
     UPDATE github_credentials
     SET access_token = ?, access_expires_at = ?, refresh_token = ?, refresh_expires_at = ?
-    WHERE owner_id = ?
+    WHERE owner_id = ? AND refresh_token = ?
   `);
-  const credentialsByOwner = db.prepare(`SELECT * FROM github_credentials WHERE owner_id = ?`);
-  const forgetOwner = db.prepare(`DELETE FROM github_credentials WHERE owner_id = ?`);
+  const forgetCredentials = db.prepare(`
+    DELETE FROM github_credentials WHERE owner_id = ? AND refresh_token = ?
+  `);
   const forgetOwnersWithoutSessions = db.prepare(`
     DELETE FROM github_credentials WHERE owner_id NOT IN (SELECT owner_id FROM sessions)
   `);
@@ -171,35 +177,59 @@ export const openAccounts = (db: DatabaseSync, deps: AccountsDeps): Accounts => 
   };
 
   /**
-   * The refreshes under way, one per owner at most. GitHub retires a refresh token the moment it is
-   * used, so a second exchange of the same token would be refused and would sign the owner out:
-   * every request that finds one running waits for it instead of starting its own.
+   * The token lookups under way in this process, one per owner at most. GitHub retires a refresh
+   * token the moment it is used, so a second exchange of the same token would be refused: a request
+   * that finds a lookup running waits for it instead of starting its own.
    */
   const refreshing = new Map<OwnerId, Promise<Result<AccessToken, Unauthenticated>>>();
 
   /**
-   * Trades the owner's refresh token for the next pair and stores it. When GitHub refuses, the grant
-   * is gone (revoked, or spent by an exchange whose reply never arrived), so the owner's credentials
-   * and every session of theirs go with it.
+   * A token for the owner's credentials as the table holds them right now: the stored one while it is
+   * fresh, and otherwise whatever refreshing that row comes to.
    */
-  const refresh = async (
-    ownerId: OwnerId,
-    refreshToken: RefreshToken,
-  ): Promise<Result<AccessToken, Unauthenticated>> => {
-    const next = await deps.refresh(refreshToken);
-    if (!next.ok) {
-      forgetOwner.run(ownerId);
-      return fail(UNAUTHENTICATED);
+  const current = (ownerId: OwnerId): Promise<Result<AccessToken, Unauthenticated>> => {
+    const held = CredentialsByOwner.parse(credentialsByOwner.all(ownerId));
+    if (!held.ok) return Promise.resolve(held);
+    const now = deps.now().getTime();
+    if (held.value.accessExpiresAt - now > FRESH_MS) {
+      return Promise.resolve(
+        ok(AccessToken.parse(deps.sealer.open(accessContext(ownerId), held.value.sealedAccessToken))),
+      );
     }
-    // An UPDATE and not an upsert: an owner who signed out while GitHub was answering stays signed out.
-    rotateCredentials.run(
-      deps.sealer.seal(accessContext(ownerId), next.value.accessToken),
-      next.value.accessExpiresAt,
-      deps.sealer.seal(refreshContext(ownerId), next.value.refreshToken),
-      next.value.refreshExpiresAt,
-      ownerId,
+    if (held.value.refreshExpiresAt <= now) {
+      forgetCredentials.run(ownerId, held.value.sealedRefreshToken);
+      return Promise.resolve(fail(UNAUTHENTICATED));
+    }
+    return refresh(held.value);
+  };
+
+  /**
+   * Trades the refresh token of the row it was given for the next pair. GitHub takes its time, and the
+   * owner can sign in again or sign out meanwhile, so what comes back is applied only to that same
+   * row. A refusal means the grant behind that row is gone (revoked, or spent by an exchange whose
+   * reply never arrived): the row goes, and every session of the owner goes with it. A row that is no
+   * longer the one that was read is left exactly as it is. Either way the answer is then read from
+   * the table as it stands, so the caller gets the owner's present credentials or learns there are none.
+   */
+  const refresh = async (held: Credentials): Promise<Result<AccessToken, Unauthenticated>> => {
+    const next = await deps.refresh(
+      RefreshToken.parse(
+        deps.sealer.open(refreshContext(held.ownerId), held.sealedRefreshToken),
+      ),
     );
-    return ok(next.value.accessToken);
+    if (!next.ok) {
+      forgetCredentials.run(held.ownerId, held.sealedRefreshToken);
+      return current(held.ownerId);
+    }
+    const stored = rotateCredentials.run(
+      deps.sealer.seal(accessContext(held.ownerId), next.value.accessToken),
+      next.value.accessExpiresAt,
+      deps.sealer.seal(refreshContext(held.ownerId), next.value.refreshToken),
+      next.value.refreshExpiresAt,
+      held.ownerId,
+      held.sealedRefreshToken,
+    );
+    return Number(stored.changes) === 1 ? ok(next.value.accessToken) : current(held.ownerId);
   };
 
   return {
@@ -229,27 +259,12 @@ export const openAccounts = (db: DatabaseSync, deps: AccountsDeps): Accounts => 
         : fail(UNAUTHENTICATED);
     },
 
-    // Nothing is awaited between reading the row and registering the refresh, so two requests for
-    // one owner can never both find no refresh running.
+    // Nothing is awaited between finding no lookup running and registering this one, so two requests
+    // for one owner in this process can never both start a refresh.
     accessToken: async (ownerId) => {
-      const held = CredentialsByOwner.parse(credentialsByOwner.all(ownerId));
-      if (!held.ok) return held;
-      const now = deps.now().getTime();
-      if (held.value.accessExpiresAt - now > FRESH_MS) {
-        return ok(
-          AccessToken.parse(deps.sealer.open(accessContext(ownerId), held.value.sealedAccessToken)),
-        );
-      }
-      if (held.value.refreshExpiresAt <= now) {
-        forgetOwner.run(ownerId);
-        return fail(UNAUTHENTICATED);
-      }
       const running = orFail(refreshing.get(ownerId), NOT_RUNNING);
       if (running.ok) return running.value;
-      const started = refresh(
-        ownerId,
-        RefreshToken.parse(deps.sealer.open(refreshContext(ownerId), held.value.sealedRefreshToken)),
-      ).finally(() => refreshing.delete(ownerId));
+      const started = current(ownerId).finally(() => refreshing.delete(ownerId));
       refreshing.set(ownerId, started);
       return started;
     },

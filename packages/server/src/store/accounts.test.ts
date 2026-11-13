@@ -142,6 +142,66 @@ describe('the credential store', () => {
     );
   });
 
+  it('does not let an old refresh that GitHub refuses take a newer sign-in with it', async () => {
+    const db = new DatabaseSync(':memory:');
+    await accountsAt(db, SIGNED_IN_AT, neverAsked).signIn(ALICE, ALICE_FIRST);
+
+    const github = Promise.withResolvers<Result<Tokens, Refused>>();
+    const later = accountsAt(db, EXPIRED_AT, () => github.promise);
+
+    // A request finds the token stale and starts a refresh. While GitHub has not answered, Alice
+    // signs in again from another browser, which replaces her credentials.
+    const waiting = later.accessToken(ALICE.ownerId);
+    await nextTurn();
+    const signedInAgain = await later.signIn(ALICE, ALICE_SECOND);
+
+    // GitHub then refuses the token the refresh had read. That token's grant is gone; hers is not.
+    github.resolve(fail({ grant: 'refused' } as const));
+
+    // The waiting request ends with the credentials Alice holds now.
+    expect(await waiting).toEqual(ok('ghu_alice_second'));
+    expect(await later.principal(signedInAgain)).toEqual(ok(ALICE));
+    expect(await accountsAt(db, EXPIRED_AT, neverAsked).accessToken(ALICE.ownerId)).toEqual(
+      ok('ghu_alice_second'),
+    );
+    expect(credentialRows(db)).toBe(1);
+  });
+
+  it('does not let an old refresh that succeeds overwrite a newer sign-in', async () => {
+    const db = new DatabaseSync(':memory:');
+    await accountsAt(db, SIGNED_IN_AT, neverAsked).signIn(ALICE, ALICE_FIRST);
+
+    const github = Promise.withResolvers<Result<Tokens, Refused>>();
+    const later = accountsAt(db, EXPIRED_AT, () => github.promise);
+    const waiting = later.accessToken(ALICE.ownerId);
+    await nextTurn();
+    await later.signIn(ALICE, ALICE_SECOND);
+
+    // GitHub answers the old exchange with a pair of its own. The sign-in's pair is the newer one.
+    github.resolve(ok(tokens('alice_from_the_old_refresh', EXPIRED_AT)));
+
+    expect(await waiting).toEqual(ok('ghu_alice_second'));
+    expect(await accountsAt(db, EXPIRED_AT, neverAsked).accessToken(ALICE.ownerId)).toEqual(
+      ok('ghu_alice_second'),
+    );
+  });
+
+  it('leaves an owner signed out when they sign out while a refresh is under way', async () => {
+    const db = new DatabaseSync(':memory:');
+    const only = await accountsAt(db, SIGNED_IN_AT, neverAsked).signIn(ALICE, ALICE_FIRST);
+
+    const github = Promise.withResolvers<Result<Tokens, Refused>>();
+    const later = accountsAt(db, EXPIRED_AT, () => github.promise);
+    const waiting = later.accessToken(ALICE.ownerId);
+    await nextTurn();
+    await later.signOut(only);
+    github.resolve(ok(ALICE_SECOND));
+
+    // The pair GitHub issued has no row to go into, and nothing brings one back.
+    expect(await waiting).toEqual(UNAUTHENTICATED);
+    expect(credentialRows(db)).toBe(0);
+  });
+
   it('signs the owner out of every browser when GitHub refuses the refresh token', async () => {
     const db = new DatabaseSync(':memory:');
     const accounts = accountsAt(db, SIGNED_IN_AT, neverAsked);
