@@ -9,6 +9,10 @@ label and is never resolved again, so a tag that moves upstream cannot change a 
 
 ## What it looks like
 
+The GUI is unthemed on purpose. This slice exists to prove the flow against GitHub, so the stylesheet
+only does layout: the links, buttons and inputs are the browser's defaults, and the only colour comes
+from the syntax highlighter's own theme. The design comes once the flow is settled.
+
 These screenshots follow one repo, `seqeralabs/nf-canary`, from the repo list to a saved version.
 
 A connection lists the repos it can see.
