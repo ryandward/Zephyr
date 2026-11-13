@@ -281,9 +281,20 @@ export const repoView = async (location: Extract<Location, { view: 'repo' }>): P
   );
 };
 
-const presence = (present: boolean, path: TreePath, linkTo: (path: TreePath) => string): Node =>
-  present ? link(linkTo(path), ['yes']) : document.createTextNode('no');
+/**
+ * One of the files Nextflow reads from the top of a repo. The row names the file and says in words
+ * whether it is there; the name is a link exactly when there is a file to open.
+ */
+const rootFile = (
+  present: boolean,
+  path: TreePath,
+  linkTo: (path: TreePath) => string,
+): ReadonlyArray<Node> => [
+  el('dt', [], [present ? link(linkTo(path), [path]) : path]),
+  el('dd', [], [present ? 'Found' : 'Not found']),
+];
 
+/** What the tree says about running this repo as a pipeline, under a heading that says what is being checked. */
 const signals = (tree: Tree, linkTo: (path: TreePath) => string): HTMLElement => {
   switch (tree.coverage) {
     case 'truncated':
@@ -294,27 +305,44 @@ const signals = (tree: Tree, linkTo: (path: TreePath) => string): HTMLElement =>
           'GitHub cut this tree short, so the file list is incomplete and it cannot say which pipeline files are missing.',
         ],
       );
-    case 'complete':
+    case 'complete': {
+      const rootFiles: ReadonlyArray<readonly [present: boolean, path: TreePath]> = [
+        [tree.signals.mainNf, MAIN_NF],
+        [tree.signals.nextflowConfig, NEXTFLOW_CONFIG],
+        [tree.signals.nextflowSchema, NEXTFLOW_SCHEMA],
+      ];
       return el(
-        'dl',
-        [['class', 'signals']],
+        'section',
+        [],
         [
-          el('dt', [], ['main.nf']),
-          el('dd', [], [presence(tree.signals.mainNf, MAIN_NF, linkTo)]),
-          el('dt', [], ['nextflow.config']),
-          el('dd', [], [presence(tree.signals.nextflowConfig, NEXTFLOW_CONFIG, linkTo)]),
-          el('dt', [], ['nextflow_schema.json']),
-          el('dd', [], [presence(tree.signals.nextflowSchema, NEXTFLOW_SCHEMA, linkTo)]),
-          el('dt', [], ['Dockerfile']),
+          el('h3', [], ['Pipeline files']),
           el(
-            'dd',
+            'p',
             [],
-            tree.signals.dockerfiles.length === 0
-              ? ['no']
-              : tree.signals.dockerfiles.flatMap((path) => [link(linkTo(path), [path]), ' ']),
+            [
+              'Zephyr looks at the top of the repo for the three files Nextflow runs a pipeline ' +
+                'from, and anywhere in it for a Dockerfile. A name that is a link opens that file.',
+            ],
+          ),
+          el(
+            'dl',
+            [['class', 'signals']],
+            rootFiles
+              .flatMap(([present, path]) => rootFile(present, path, linkTo))
+              .concat([
+                el('dt', [], ['Dockerfile']),
+                el(
+                  'dd',
+                  [],
+                  tree.signals.dockerfiles.length === 0
+                    ? ['Not found']
+                    : tree.signals.dockerfiles.flatMap((path) => [link(linkTo(path), [path]), ' ']),
+                ),
+              ]),
           ),
         ],
       );
+    }
   }
 };
 

@@ -18,21 +18,22 @@ A browser with no session gets one screen, whatever address it asked for.
 ![The sign-in screen](docs/screenshots/sign-in.png)
 
 The screenshots below follow one repo, `seqeralabs/nf-canary`, from the repo list to a saved version.
-They were captured before sign-in existed, so they still show an owner id box and a connection named
-for having no credential. Both are gone: the owner is whoever is signed in.
+They were taken over the recorded GitHub replies the tests use, signed in as a made-up `octocat` who
+has installed the App nowhere.
 
-A connection lists the repos it can see.
+Each connection lists the repos it can see.
 
-![The repo list of the public connection](docs/screenshots/repos.png)
+![The repo lists of a signed-in person's two connections](docs/screenshots/repos.png)
 
 A repo lists its branches and tags, and the one you pick is resolved to a commit.
 
 ![The branch or tag picker for seqeralabs/nf-canary](docs/screenshots/picker.png)
 
-At that commit you get the file tree, the four pipeline files Zephyr looks for, and any file read-only.
-The button saves the repo at this commit as a pipeline version.
+At that commit you get the pipeline files Zephyr looks for, the file tree, and any file read-only. A
+pipeline file that was found is a link that opens it. The button saves the repo at this commit as a
+pipeline version.
 
-![The file tree and main.nf at tag v0.3.0](docs/screenshots/commit.png)
+![The pipeline files, the file tree and main.nf at tag v0.3.0](docs/screenshots/commit.png)
 
 Saved versions are listed for the person signed in, each with the commit it is pinned to.
 
@@ -40,7 +41,7 @@ Saved versions are listed for the person signed in, each with the commit it is p
 
 Opening a saved version reads that same commit again, wherever the tag points by then.
 
-![A saved version with nextflow.config open](docs/screenshots/saved-version-file.png)
+![A saved version with main.nf open](docs/screenshots/saved-version-file.png)
 
 ## Set it up
 
