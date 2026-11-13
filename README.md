@@ -7,6 +7,31 @@ runs nothing.
 A saved pipeline version is a commit SHA. The branch or tag a person picked is stored beside it as a
 label and is never resolved again, so a tag that moves upstream cannot change a saved version.
 
+## What it looks like
+
+These screenshots follow one repo, `seqeralabs/nf-canary`, from the repo list to a saved version.
+
+A connection lists the repos it can see.
+
+![The repo list of the connection that uses no credential](docs/screenshots/repos.png)
+
+A repo lists its branches and tags, and the one you pick is resolved to a commit.
+
+![The branch or tag picker for seqeralabs/nf-canary](docs/screenshots/picker.png)
+
+At that commit you get the file tree, the four pipeline files Zephyr looks for, and any file read-only.
+The button saves the repo at this commit as a pipeline version.
+
+![The file tree and main.nf at tag v0.3.0](docs/screenshots/commit.png)
+
+Saved versions are listed per owner, each with the commit it is pinned to.
+
+![One owner's saved pipeline versions](docs/screenshots/saved-list.png)
+
+Opening a saved version reads that same commit again, wherever the tag points by then.
+
+![A saved version with nextflow.config open](docs/screenshots/saved-version-file.png)
+
 ## Run it
 
 Node 24 (see `.node-version`).
