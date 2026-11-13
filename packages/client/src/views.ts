@@ -441,14 +441,18 @@ export const commitView = async (
 export const refView = async (location: Extract<Location, { view: 'ref' }>): Promise<Node> => {
   const resolved = await resolveRef(location.connectionId, location.repo, location.ref);
   if (!resolved.ok) return alert(resolved.error);
-  return commitView({
+  const pinned: Extract<Location, { view: 'commit' }> = {
     view: 'commit',
     connectionId: location.connectionId,
     repo: location.repo,
     ref: location.ref,
     sha: resolved.value.sha,
     open: location.open,
-  });
+  };
+  // The address becomes the commit's own, in place. Reloading this page or sharing its link then
+  // shows this commit, and not wherever the branch or tag points by the time someone opens it.
+  window.history.replaceState({}, '', href(pinned));
+  return commitView(pinned);
 };
 
 const versionRow = (version: PipelineVersion): HTMLElement =>
