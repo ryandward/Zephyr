@@ -112,6 +112,7 @@ const service = (
       login,
       accounts,
       versions: openPipelineVersions(db),
+      startedAt: CLOCK,
     }),
   };
 };

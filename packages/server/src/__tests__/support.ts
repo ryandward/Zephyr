@@ -236,14 +236,20 @@ export const loginOver = (fetch: Fetch): GitHubLogin =>
 export const accountsOver = (db: DatabaseSync, login: GitHubLogin): Accounts =>
   openAccounts(db, { sealer: SEALER, refresh: login.refresh, now });
 
-/** The service wired the way `server.ts` wires it, over the `fetch` and the stores a test supplies. */
+/**
+ * The service wired the way `server.ts` wires it, over the `fetch` and the stores a test supplies.
+ * `startedAt` is the service's clock, and so the moment it takes its build from: two services started
+ * at different moments are two builds.
+ */
 export const serviceOver = (parts: {
   readonly repos: ReadonlyArray<RepoSlug>;
   readonly fetch: Fetch;
   readonly login: GitHubLogin;
   readonly accounts: Accounts;
   readonly versions: PipelineVersions;
+  readonly startedAt: Date;
 }): Express => {
+  const now = (): Date => parts.startedAt;
   const githubAs = githubFor({ fetch: parts.fetch, now });
   return createApp({
     auth: {
@@ -284,7 +290,7 @@ export const appAs = async (
   const accounts = accountsOver(new DatabaseSync(':memory:'), login);
   const sessionId = await accounts.signIn(who, TOKENS);
   return {
-    app: serviceOver({ repos, fetch, login, accounts, versions }),
+    app: serviceOver({ repos, fetch, login, accounts, versions, startedAt: CLOCK }),
     headers: [sessionCookie(sessionId)],
   };
 };

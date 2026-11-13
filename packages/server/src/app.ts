@@ -3,7 +3,7 @@
  * runs one operation that returns a result, and writes that result out; a failure no operation names
  * reaches the error handler at the bottom and becomes a 500.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   ConnectionId,
   fail,
@@ -76,13 +76,28 @@ const UnreadableBody = z.object({ type: z.enum(['entity.parse.failed', 'entity.t
 
 /** A branch, a tag and a saved list can change between two requests, so nothing keeps a copy. */
 const UNCACHED = 'no-store';
-/** The repo list changes when someone edits the configuration or an installation, which is rare. */
-const BRIEFLY = 'private, max-age=60';
 /**
- * A tree and a file are addressed by commit SHA, so their bytes can never change. Only the caller's
- * own browser keeps them, which also keeps a page of navigation from spending GitHub's rate limit.
+ * The caller's own browser may keep a copy, and it has to ask the service before using it. A copy is
+ * never trusted on its age alone: a reply is the service's reading of what GitHub holds, and a newer
+ * build of the service can read the same bytes differently.
  */
-const PINNED = 'private, max-age=86400, immutable';
+const REVALIDATED = 'private, no-cache';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The validator for a reply that is decided by its URL: a tree or a file at a commit SHA, whose bytes
+ * can never change. It names the three things such a reply depends on. The URL holds the commit and
+ * the path. The build is the running service, since what a file is called and how a reply is shaped
+ * belong to the code that made it. The day bounds how long a copy outlives the access that fetched it.
+ * A browser that sends this validator back already holds this build's reply for this URL, so the
+ * service can answer it without asking GitHub again.
+ */
+const validatorOf = (build: string, now: Date, url: string): string => {
+  const day = Math.floor(now.getTime() / DAY_MS);
+  const address = createHash('sha256').update(url).digest('base64url').slice(0, 22);
+  return `"${build}-${day}-${address}"`;
+};
 
 const NO_ORIGIN = { origin: 'not_sent' } as const;
 
@@ -111,6 +126,8 @@ const statusOf = (error: ApiError): number => {
  * kept a private file for one person does not show it to the next one who signs in there.
  */
 const sendError = (res: Response, error: ApiError): void => {
+  // A refusal is never the reply a validator stands for.
+  res.removeHeader('etag');
   res
     .status(statusOf(error))
     .vary('cookie')
@@ -146,6 +163,28 @@ const answer = async <I, T>(
   if (!principal.ok) return sendError(res, principal.error);
   if (!input.success) return sendError(res, invalid(input.error));
   return send(res, 200, cache, await run(principal.value, input.data));
+};
+
+/**
+ * Answers a request for a tree or a file at a commit. The caller is checked first, as for any other
+ * request. Then, when the browser already holds this build's reply for this URL, it is told so and
+ * GitHub is not asked; otherwise the operation runs and its reply goes out under the validator.
+ */
+const answerPinned = async <I, T>(
+  pinned: { readonly build: string; readonly now: () => Date },
+  res: Response,
+  input: z.ZodSafeParseResult<I>,
+  run: (principal: Principal, input: I) => Promise<Result<T, ApiError>>,
+): Promise<void> => {
+  const principal = principalOf(res);
+  if (!principal.ok) return sendError(res, principal.error);
+  if (!input.success) return sendError(res, invalid(input.error));
+  res.set('etag', validatorOf(pinned.build, pinned.now(), res.req.originalUrl));
+  if (res.req.fresh) {
+    res.status(304).vary('cookie').set('cache-control', REVALIDATED).end();
+    return;
+  }
+  return send(res, 200, REVALIDATED, await run(principal.value, input.data));
 };
 
 /**
@@ -370,6 +409,9 @@ export const createApp = (deps: AppDeps): Express => {
   app.use('/auth', authRoutes(deps.auth));
   app.use('/api', authenticate(deps.auth));
 
+  // The moment this service started stands for its build: a restart is the only way its code changes.
+  const pinned = { build: deps.now().getTime().toString(36), now: deps.now };
+
   app.get('/api/session', (_req, res) =>
     answer(
       res,
@@ -384,7 +426,7 @@ export const createApp = (deps: AppDeps): Express => {
   );
 
   app.get('/api/connections/:connectionId/repos', (req, res) =>
-    answer(res, BRIEFLY, ConnectionParams.safeParse(req.params), (principal, input) =>
+    answer(res, REVALIDATED, ConnectionParams.safeParse(req.params), (principal, input) =>
       listRepos(deps, principal, input.connectionId),
     ),
   );
@@ -405,15 +447,15 @@ export const createApp = (deps: AppDeps): Express => {
   );
 
   app.get('/api/connections/:connectionId/repos/:owner/:name/commits/:sha/tree', (req, res) =>
-    answer(res, PINNED, CommitParams.safeParse(req.params), (principal, input) =>
+    answerPinned(pinned, res, CommitParams.safeParse(req.params), (principal, input) =>
       readTree(deps, principal, input),
     ),
   );
 
   app.get('/api/connections/:connectionId/repos/:owner/:name/commits/:sha/file', (req, res) =>
-    answer(
+    answerPinned(
+      pinned,
       res,
-      PINNED,
       FileInput.safeParse({ params: req.params, query: req.query }),
       (principal, input) => readFile(deps, principal, input),
     ),

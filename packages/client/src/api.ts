@@ -36,10 +36,16 @@ const read = async <S extends z.ZodType>(
     ? ok(body.parse(await response.json()))
     : fail(ErrorBody.parse(await response.json()).error);
 
+/**
+ * Every read asks the service, even when the browser holds a copy: `no-cache` sends the copy's
+ * validator along, and the service answers that the copy still stands or sends a new reply. A copy
+ * made by an earlier build of the service is one the service no longer vouches for, so this is what
+ * keeps a reply in an old shape from ever reaching the schema below.
+ */
 const get = async <S extends z.ZodType>(
   url: string,
   body: S,
-): Promise<Result<z.infer<S>, ApiError>> => read(await fetch(url), body);
+): Promise<Result<z.infer<S>, ApiError>> => read(await fetch(url, { cache: 'no-cache' }), body);
 
 const repoUrl = (connectionId: ConnectionId, repo: RepoSlug): string =>
   `/api/connections/${connectionId}/repos/${repo.owner}/${repo.name}`;
