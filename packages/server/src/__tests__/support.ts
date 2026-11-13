@@ -137,9 +137,26 @@ export const github = (v030: Sha): ReadonlyArray<Recorded> => [
   json(`/git/trees/${SHA_B}?recursive=1`, 200, recording('tree.cd458e9.json')),
   json(`/git/trees/${SHA_NOWHERE}?recursive=1`, 422, recording('tree.unknown.json')),
   json(`/contents/main.nf?ref=${SHA_A}`, 200, recording('contents.main.nf.json')),
+  json(`/contents/main.nf?ref=${SHA_B}`, 200, recording('contents.main.nf.cd458e9.json')),
   json(`/contents/bin?ref=${SHA_A}`, 200, recording('contents.bin.json')),
   json(`/contents/no/such/file.nf?ref=${SHA_A}`, 404, recording('contents.missing.json')),
 ];
+
+/**
+ * A file of nf-canary at commit A that the repo does not have: GitHub's reply for a text file, in the
+ * shape `contents.main.nf.json` recorded, around text a test wrote itself.
+ */
+export const written = (path: string, text: string): Recorded =>
+  json(
+    `/contents/${path}?ref=${SHA_A}`,
+    200,
+    JSON.stringify({
+      type: 'file',
+      size: Buffer.byteLength(text),
+      encoding: 'base64',
+      content: Buffer.from(text).toString('base64'),
+    }),
+  );
 
 export const NF_CORE_RNASEQ = RepoSlug.parse({ owner: 'nf-core', name: 'rnaseq' });
 /** The commit tag 3.28.0 pointed at when these two files were recorded. */

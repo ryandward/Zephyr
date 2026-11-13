@@ -35,7 +35,13 @@ const RESOLVE_TAG = `${REPO}/resolve?type=tag&name=v0.3.0`;
 const VERSIONS = '/api/pipeline-versions';
 
 const treeAt = (sha: Sha): string => `${REPO}/commits/${sha}/tree`;
-const saveAt = (sha: Sha): unknown => ({ connectionId: PUBLIC, repo: NF_CANARY, ref: TAG, sha });
+const saveAt = (sha: Sha): unknown => ({
+  connectionId: PUBLIC,
+  repo: NF_CANARY,
+  ref: TAG,
+  sha,
+  entry: 'main.nf',
+});
 
 describe('a saved pipeline version', () => {
   it('stays on its SHA after the tag it was saved from is pointed at another commit', async () => {

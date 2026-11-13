@@ -20,6 +20,7 @@ import {
   type ApiError,
   type ConnectionList,
   type ErrorBody,
+  type FileKind,
   type FileView,
   type PipelineVersion,
   type PipelineVersionList,
@@ -96,6 +97,7 @@ const statusOf = (error: ApiError): number => {
     case 'ref_moved':
       return 409;
     case 'not_a_file':
+    case 'not_importable':
       return 422;
     case 'internal':
       return 500;
@@ -263,11 +265,33 @@ const readFile = async (
   return repo.ok ? repo.value.file(params.sha, query.path) : repo;
 };
 
+/** What a file can be saved as. Only text that Linguist calls a workflow, a script or a notebook can be. */
+const importableIn = (
+  file: FileView,
+): Result<Extract<FileKind, { use: 'import' }>, ApiError> => {
+  switch (file.body) {
+    case 'binary':
+    case 'too_large':
+      return fail({ reason: 'not_importable', path: file.path });
+    case 'text':
+      switch (file.kind.use) {
+        case 'import':
+          return ok(file.kind);
+        case 'read':
+        case 'unrecognized':
+          return fail({ reason: 'not_importable', path: file.path });
+      }
+  }
+};
+
 /**
- * Pins a repo to the SHA the caller was looking at, under the caller's own owner id. The ref is
- * resolved one more time here: if it has moved since the caller read it, nothing is saved and the
- * caller learns where it points now. Past this function the ref is a label and only the SHA is ever
- * used.
+ * Pins one file of a repo to the SHA the caller was looking at, under the caller's own owner id. The
+ * ref is resolved one more time here: if it has moved since the caller read it, nothing is saved and
+ * the caller learns where it points now. Past this function the ref is a label and only the SHA is
+ * ever used.
+ *
+ * The caller says which file. What that file is, the service reads for itself at that SHA, so a
+ * saved version never records a kind someone only claimed.
  */
 const saveVersion = async (
   deps: AppDeps,
@@ -286,6 +310,10 @@ const saveVersion = async (
       actual: current.value,
     });
   }
+  const file = await repo.value.file(request.sha, request.entry);
+  if (!file.ok) return file;
+  const kind = importableIn(file.value);
+  if (!kind.ok) return kind;
   return ok(
     await deps.versions.save({
       id: VersionId.parse(randomUUID()),
@@ -293,6 +321,9 @@ const saveVersion = async (
       connectionId: request.connectionId,
       repo: request.repo,
       sha: request.sha,
+      entry: request.entry,
+      language: kind.value.language.name,
+      importedAs: kind.value.importable,
       savedFrom: request.ref,
       savedAt: deps.now().toISOString(),
     }),

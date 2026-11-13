@@ -86,17 +86,18 @@ describe('the configured public repos, read from the real GitHub API', () => {
         // The tag list and the lookup are two different GitHub endpoints and must agree on the commit.
         expect(resolved.sha).toBe(tag.sha);
 
-        // Reading the reply as the complete case fails the test if GitHub truncated any of these trees.
-        const tree = await api.get(`${base}/commits/${resolved.sha}/tree`, 200, Tree.options[0]);
-        expect(tree.signals).toMatchObject({ mainNf: true, nextflowConfig: true });
+        const tree = await api.get(`${base}/commits/${resolved.sha}/tree`, 200, Tree);
+        expect(tree.coverage).toBe('complete');
+        expect(tree.entries.map((entry) => entry.path)).toContain('main.nf');
 
-        const mainNf = await api.get(
-          `${base}/commits/${resolved.sha}/file?path=main.nf`,
-          200,
-          FileView,
+        const mainNf = FileView.options[0].parse(
+          await api.get(`${base}/commits/${resolved.sha}/file?path=main.nf`, 200, FileView),
         );
-        expect(mainNf.body).toBe('text');
-        expect(FileView.options[0].parse(mainNf).text).toContain('workflow');
+        expect(mainNf.text).toContain('workflow');
+        expect(mainNf.kind).toMatchObject({
+          use: 'import',
+          importable: { as: 'workflow', descriptorType: 'NFL' },
+        });
 
         const saved = await api.post(
           '/api/pipeline-versions',
@@ -105,11 +106,13 @@ describe('the configured public repos, read from the real GitHub API', () => {
             repo,
             ref: { type: 'tag', name: tag.name },
             sha: resolved.sha,
+            entry: 'main.nf',
           },
           201,
           SavedVersion,
         );
         expect(saved.version.sha).toBe(tag.sha);
+        expect(saved.version.entry).toBe('main.nf');
         expect(
           await api.get(`/api/pipeline-versions/${saved.version.id}`, 200, PipelineVersion),
         ).toEqual(saved.version);

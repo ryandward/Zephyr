@@ -117,19 +117,15 @@ describe('browsing a repo through the public connection', () => {
     });
   });
 
-  it('reads the whole tree at a commit and flags the pipeline files at its root', () =>
+  it('reads the whole tree at a commit', () =>
     recorded(async (api) => {
       const tree = await api.get(`${AT_A}/tree`, 200, Tree);
       expect(tree.sha).toBe(SHA_A);
       expect(tree.entries).toHaveLength(67);
       expect(tree.entries).toContainEqual({ type: 'file', path: 'main.nf', size: 18713 });
       expect(tree.entries).toContainEqual({ type: 'directory', path: 'bin' });
-      // nf-canary also carries tests/nextflow.config, which is not the repo's own config.
       expect(tree.entries).toContainEqual({ type: 'file', path: 'tests/nextflow.config', size: 227 });
-      expect(tree).toMatchObject({
-        coverage: 'complete',
-        signals: { mainNf: true, nextflowConfig: true, nextflowSchema: true, dockerfiles: [] },
-      });
+      expect(tree.coverage).toBe('complete');
     }));
 
   it('opens a file as text, with exactly the bytes the tree promised', () =>
@@ -208,7 +204,13 @@ describe('a request the API refuses before GitHub is asked anything', () => {
     unreached(async (api) => {
       const refused = await api.post(
         '/api/pipeline-versions',
-        { connectionId: PUBLIC, repo: NF_CANARY, ref: { type: 'tag', name: 'v0.3.0' }, sha: 'v0.3.0' },
+        {
+          connectionId: PUBLIC,
+          repo: NF_CANARY,
+          ref: { type: 'tag', name: 'v0.3.0' },
+          sha: 'v0.3.0',
+          entry: 'main.nf',
+        },
         400,
         ErrorBody,
       );

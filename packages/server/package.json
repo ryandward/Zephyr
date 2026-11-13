@@ -11,6 +11,8 @@
   "dependencies": {
     "@zephyr/shared": "*",
     "express": "^5.1.0",
+    "linguist-js": "^2.9.2",
+    "linguist-languages": "^9.5.0",
     "zod": "^4.6.5"
   },
   "devDependencies": {

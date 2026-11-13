@@ -1,11 +1,12 @@
 # Zephyr
 
-Zephyr lets a person sign in with GitHub, read the code in the repos they can reach, and save a repo
-at a pinned commit as a pipeline version. It reads GitHub through the REST API only, as the person who
-is signed in. It clones nothing and runs nothing.
+Zephyr lets a person sign in with GitHub, read the code in the repos they can reach, and save a file
+of a repo at a pinned commit as something to run later: a workflow, a script or a notebook. It reads
+GitHub through the REST API only, as the person who is signed in. It clones nothing and runs nothing.
 
-A saved pipeline version is a commit SHA. The branch or tag a person picked is stored beside it as a
-label and is never resolved again, so a tag that moves upstream cannot change a saved version.
+A saved version is a commit SHA and the path of one file at that commit. The branch or tag a person
+picked is stored beside it as a label and is never resolved again, so a tag that moves upstream cannot
+change a saved version.
 
 ## What it looks like
 
@@ -19,7 +20,8 @@ A browser with no session gets one screen, whatever address it asked for.
 
 The screenshots below follow one repo, `seqeralabs/nf-canary`, from the repo list to a saved version.
 They were taken over the recorded GitHub replies the tests use, signed in as a made-up `octocat` who
-has installed the App nowhere.
+has installed the App nowhere. `bin/qc.py` is not in nf-canary; it was added for the screenshot, to
+show a script.
 
 Each connection lists the repos it can see.
 
@@ -29,17 +31,21 @@ A repo lists its branches and tags, and the one you pick is resolved to a commit
 
 ![The branch or tag picker for seqeralabs/nf-canary](docs/screenshots/picker.png)
 
-At that commit you get the pipeline files Zephyr looks for, the file tree, and any file read-only. A
-pipeline file that was found is a link that opens it. The button saves the repo at this commit as a
-pipeline version.
+At that commit you get the file tree and any file read-only. Clicking a file says what it is, and a
+file something can run offers to be saved as that.
 
-![The pipeline files, the file tree and main.nf at tag v0.3.0](docs/screenshots/commit.png)
+![main.nf at tag v0.3.0, offered as a Nextflow workflow](docs/screenshots/commit.png)
 
-Saved versions are listed for the person signed in, each with the commit it is pinned to.
+A script is offered as a script. A file nothing runs, a README or a table of data, is only shown.
 
-![A person's saved pipeline versions](docs/screenshots/saved-list.png)
+![bin/qc.py, offered as a Python script](docs/screenshots/script.png)
 
-Opening a saved version reads that same commit again, wherever the tag points by then.
+Saved versions are listed for the person signed in, each with its file, what it was saved as, and
+the commit it is pinned to. One commit can be saved as many times as it has files to run.
+
+![A person's saved versions](docs/screenshots/saved-list.png)
+
+Opening a saved version reads that same file at that same commit, wherever the tag points by then.
 
 ![A saved version with main.nf open](docs/screenshots/saved-version-file.png)
 
@@ -114,8 +120,8 @@ variable, when a required one is missing or malformed.
 
 - `packages/shared`: the API's schemas and types, used by the server and the GUI alike.
 - `packages/server`: the JSON API. `src/github` is the only code that talks to GitHub, `src/store` is
-  the only code that touches the database, and `src/auth.ts` is the only place a request's identity is
-  decided.
+  the only code that touches the database, `src/auth.ts` is the only place a request's identity is
+  decided, and `src/linguist.ts` is the only place a file's kind is decided.
 - `packages/client`: a thin GUI over the API. Vanilla TypeScript, plain HTML, no framework.
 
 ## API
@@ -131,9 +137,9 @@ Every path below starts with `/api` and needs a session. Errors come back as
 | `GET /connections/:connectionId/repos/:owner/:name/refs`                    | Branches and tags, each with the commit it points at.      |
 | `GET /connections/:connectionId/repos/:owner/:name/resolve?type=&name=`     | The commit SHA a branch or tag points at right now.        |
 | `GET /connections/:connectionId/repos/:owner/:name/commits/:sha/tree`       | The whole file tree at a commit, with the pipeline flags.  |
-| `GET /connections/:connectionId/repos/:owner/:name/commits/:sha/file?path=` | One file at a commit, as text.                             |
+| `GET /connections/:connectionId/repos/:owner/:name/commits/:sha/file?path=` | One file at a commit, as text, with what the file is.      |
 | `GET /pipeline-versions`                                                    | The signed-in person's saved versions.                     |
-| `POST /pipeline-versions`                                                   | Saves `{ connectionId, repo, ref, sha }` as a version.     |
+| `POST /pipeline-versions`                                                   | Saves `{ connectionId, repo, ref, sha, entry }`.           |
 | `GET /pipeline-versions/:versionId`                                         | One of their saved versions.                               |
 
 No path or body names an owner. A saved version belongs to whoever the session says is calling, so
@@ -143,9 +149,39 @@ A person has two connections. `public` lists the repos in `ZEPHYR_PUBLIC_REPOS` 
 `github` lists the repos their accounts granted the GitHub App, and GitHub is its only gate: the list
 is the one GitHub computes from the person's token, and a repo they cannot read answers `404`.
 
-A save sends the SHA the caller was looking at together with the ref it came from. The service saves
-only when that ref still resolves to that SHA; otherwise it answers `409` with `ref_moved` and the SHA
-the ref points at now.
+A save names the file to save, `entry`, and sends the SHA the caller was looking at together with the
+ref it came from. The service saves only when that ref still resolves to that SHA; otherwise it
+answers `409` with `ref_moved` and the SHA the ref points at now. It then reads the entry file at that
+SHA and decides what it is for itself. A request cannot say what a file is, and a file nothing runs
+answers `422` with `not_importable`.
+
+## What a file is
+
+Zephyr keeps no list of file names or extensions. Two existing standards decide what a file is, and
+`packages/server/src/linguist.ts` is the join between them.
+
+[GitHub Linguist](https://github.com/github-linguist/linguist) names the file's language from its
+name, its shebang line and its text, the way GitHub does for every repo. It runs here through
+[`linguist-js`](https://www.npmjs.com/package/linguist-js), offline, and the record for each language
+comes from [`linguist-languages`](https://www.npmjs.com/package/linguist-languages). A script with no
+extension is recognized by its shebang line, and a `Snakefile` is told apart from Python.
+
+The [GA4GH Tool Registry Service](https://www.ga4gh.org/product/tool-registry-service-trs/) says which
+languages are workflows, by its descriptor types. A file can be saved as one of three things:
+
+| Saved as | When                                                                              |
+| -------- | --------------------------------------------------------------------------------- |
+| Workflow | Its language has a descriptor type: CWL, WDL, Nextflow (`NFL`), Snakemake (`SMK`). |
+| Notebook | It is a Jupyter notebook.                                                         |
+| Script   | Linguist lists an interpreter for its language: Python, R, Shell, Perl and others. |
+
+Any other file is shown and cannot be saved. Linguist's list of interpreted languages is taken as it
+is, so a C file counts as a script because Linguist lists `tcc` for C.
+
+The standards say more than this slice uses. A repo can declare its own workflows in a
+`.dockstore.yml`, the registry also has a place for test parameter files and a containerfile, and a
+run needs what a GA4GH Workflow Execution Service request carries. None of that is read yet: Zephyr
+says what a clicked file is, and nothing yet about what running it will need.
 
 Three more routes sit outside `/api`, and a browser visits them directly:
 

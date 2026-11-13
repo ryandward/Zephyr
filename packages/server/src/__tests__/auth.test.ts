@@ -283,7 +283,13 @@ describe('a request with no session', () => {
     VERSIONS,
     `${VERSIONS}/7b0c1f0e-5c1a-4f6e-9a39-0f6f4f1f2a01`,
   ];
-  const save = { connectionId: PUBLIC, repo: NF_CANARY, ref: { type: 'tag', name: 'v0.3.0' }, sha: SHA_A };
+  const save = {
+    connectionId: PUBLIC,
+    repo: NF_CANARY,
+    ref: { type: 'tag', name: 'v0.3.0' },
+    sha: SHA_A,
+    entry: 'main.nf',
+  };
 
   it('is refused on every route, before GitHub or the store is asked anything', () =>
     withApi(stranger([]), async (api) => {
@@ -332,6 +338,7 @@ describe('a session', () => {
       repo: NF_CANARY,
       ref: { type: 'tag', name: 'v0.3.0' },
       sha: SHA_A,
+      entry: 'main.nf',
     });
     const posting = (base: string, path: string, origin: string): Promise<Response> => {
       const headers = new Headers();
@@ -369,13 +376,14 @@ describe('reading GitHub as the signed-in person', () => {
       await api.get(`${REPO}/commits/${tag.sha}/tree`, 200, Tree);
       await api.post(
         VERSIONS,
-        { connectionId: PUBLIC, repo: NF_CANARY, ref: tag.ref, sha: tag.sha },
+        { connectionId: PUBLIC, repo: NF_CANARY, ref: tag.ref, sha: tag.sha, entry: 'main.nf' },
         201,
         SavedVersion,
       );
     });
-    // One repo lookup, three for the refs, one resolve, one tree, and the resolve a save repeats.
-    expect(spy.calls()).toHaveLength(7);
+    // One repo lookup, three for the refs, one resolve, one tree, then the resolve a save repeats
+    // and the entry file it reads to see what it is saving.
+    expect(spy.calls()).toHaveLength(8);
     expect(spy.calls().map(authorizationOf)).toEqual(
       spy.calls().map(() => `Bearer ${TOKENS.accessToken}`),
     );

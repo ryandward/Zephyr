@@ -22,7 +22,7 @@ import {
 } from '@zephyr/shared';
 import type { z } from 'zod';
 import type { Principal } from '../principal.js';
-import { toTree } from '../signals.js';
+import { kindOf } from '../linguist.js';
 import { bearer, type Authorize } from './authorize.js';
 import type { AccessToken } from './tokens.js';
 import {
@@ -358,18 +358,24 @@ const getTree = async (
   const reply = found(await request(deps, path, JSON_MEDIA), 'commit');
   if (!reply.ok) return reply;
   const wire = WireTree.parse(await reply.value.json());
-  return ok(toTree(sha, wire.tree, wire.truncated));
+  return ok({ coverage: wire.truncated ? 'truncated' : 'complete', sha, entries: wire.tree });
 };
 
-const toFileView = (path: TreePath, file: Extract<WireContent, { type: 'file' }>): FileView => {
+/** A file's text is also what says what the file is, so a text body is classified here, once, as it is read. */
+const toFileView = async (
+  path: TreePath,
+  file: Extract<WireContent, { type: 'file' }>,
+): Promise<FileView> => {
   switch (file.encoding) {
     case 'none':
       return { body: 'too_large', path, size: file.size };
     case 'base64': {
       const bytes = Buffer.from(file.content, 'base64');
-      return bytes.subarray(0, BINARY_SNIFF_BYTES).includes(0)
-        ? { body: 'binary', path, size: file.size }
-        : { body: 'text', path, size: file.size, text: new TextDecoder().decode(bytes) };
+      if (bytes.subarray(0, BINARY_SNIFF_BYTES).includes(0)) {
+        return { body: 'binary', path, size: file.size };
+      }
+      const text = new TextDecoder().decode(bytes);
+      return { body: 'text', path, size: file.size, text, kind: await kindOf(path, text) };
     }
   }
 };
@@ -386,7 +392,7 @@ const getFile = async (
   const content = WireContent.parse(await reply.value.json());
   switch (content.type) {
     case 'file':
-      return ok(toFileView(path, content));
+      return ok(await toFileView(path, content));
     case 'dir':
       return fail({ reason: 'not_a_file', entry: 'directory' });
     case 'symlink':

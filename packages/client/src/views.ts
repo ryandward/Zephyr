@@ -8,7 +8,6 @@ import {
   none,
   slugText,
   some,
-  TreePath,
   type Account,
   type ApiError,
   type ConnectionId,
@@ -24,6 +23,7 @@ import {
   type RepoSlug,
   type Sha,
   type Tree,
+  type TreePath,
 } from '@zephyr/shared';
 import {
   findVersion,
@@ -36,14 +36,11 @@ import {
   resolveRef,
   saveVersion,
 } from './api.js';
-import { codePane } from './code.js';
+import { codePane, type OpenText } from './code.js';
 import { el, group, link, type Attributes } from './dom.js';
+import { importName, savedName } from './kind.js';
 import { href, refParam, type Location } from './location.js';
 import { fileTree } from './tree.js';
-
-const MAIN_NF = TreePath.parse('main.nf');
-const NEXTFLOW_CONFIG = TreePath.parse('nextflow.config');
-const NEXTFLOW_SCHEMA = TreePath.parse('nextflow_schema.json');
 
 /** The service's own address that sends a browser to GitHub's sign-in page. It is a plain link, not an API call. */
 const SIGN_IN = '/auth/github';
@@ -61,6 +58,8 @@ const describe = (error: ApiError): string => {
       return `That ${error.resource.replace('_', ' ')} was not found.`;
     case 'not_a_file':
       return `That path is a ${error.entry}, not a file.`;
+    case 'not_importable':
+      return `${error.path} is not a workflow, a script or a notebook, so there is nothing in it to save.`;
     case 'rate_limited':
       return `GitHub's rate limit is spent. It reopens at ${new Date(error.resetAt).toLocaleTimeString()}.`;
     case 'ref_moved':
@@ -85,6 +84,7 @@ const alert = (error: ApiError): HTMLElement => {
     case 'invalid_request':
     case 'not_found':
     case 'not_a_file':
+    case 'not_importable':
     case 'rate_limited':
     case 'ref_moved':
     case 'internal':
@@ -119,6 +119,7 @@ export const signedOutView = (error: ApiError): Node => {
     case 'invalid_request':
     case 'not_found':
     case 'not_a_file':
+    case 'not_importable':
     case 'rate_limited':
     case 'ref_moved':
     case 'internal':
@@ -281,77 +282,14 @@ export const repoView = async (location: Extract<Location, { view: 'repo' }>): P
   );
 };
 
-/**
- * One of the files Nextflow reads from the top of a repo. The row names the file and says in words
- * whether it is there; the name is a link exactly when there is a file to open.
- */
-const rootFile = (
-  present: boolean,
-  path: TreePath,
-  linkTo: (path: TreePath) => string,
-): ReadonlyArray<Node> => [
-  el('dt', [], [present ? link(linkTo(path), [path]) : path]),
-  el('dd', [], [present ? 'Found' : 'Not found']),
-];
-
-/** What the tree says about running this repo as a pipeline, under a heading that says what is being checked. */
-const signals = (tree: Tree, linkTo: (path: TreePath) => string): HTMLElement => {
-  switch (tree.coverage) {
-    case 'truncated':
-      return el(
-        'p',
-        [['role', 'status']],
-        [
-          'GitHub cut this tree short, so the file list is incomplete and it cannot say which pipeline files are missing.',
-        ],
-      );
-    case 'complete': {
-      const rootFiles: ReadonlyArray<readonly [present: boolean, path: TreePath]> = [
-        [tree.signals.mainNf, MAIN_NF],
-        [tree.signals.nextflowConfig, NEXTFLOW_CONFIG],
-        [tree.signals.nextflowSchema, NEXTFLOW_SCHEMA],
-      ];
-      return el(
-        'section',
-        [],
-        [
-          el('h3', [], ['Pipeline files']),
-          el(
-            'p',
-            [],
-            [
-              'Zephyr looks at the top of the repo for the three files Nextflow runs a pipeline ' +
-                'from, and anywhere in it for a Dockerfile. A name that is a link opens that file.',
-            ],
-          ),
-          el(
-            'dl',
-            [['class', 'signals']],
-            rootFiles
-              .flatMap(([present, path]) => rootFile(present, path, linkTo))
-              .concat([
-                el('dt', [], ['Dockerfile']),
-                el(
-                  'dd',
-                  [],
-                  tree.signals.dockerfiles.length === 0
-                    ? ['Not found']
-                    : tree.signals.dockerfiles.flatMap((path) => [link(linkTo(path), [path]), ' ']),
-                ),
-              ]),
-          ),
-        ],
-      );
-    }
-  }
-};
-
 type Browse = {
   readonly connectionId: ConnectionId;
   readonly repo: RepoSlug;
   readonly sha: Sha;
   readonly open: Option<TreePath>;
   readonly linkTo: (path: TreePath) => string;
+  /** What a person can do with the open file from this screen, shown on the file itself. */
+  readonly actions: (file: OpenText) => ReadonlyArray<Node>;
 };
 
 const pane = (browse: Browse): Promise<Node> =>
@@ -362,11 +300,11 @@ const pane = (browse: Browse): Promise<Node> =>
       fold<FileView, ApiError, Node>(
         await readFile(browse.connectionId, browse.repo, browse.sha, path),
         alert,
-        codePane,
+        (file) => codePane(file, browse.actions),
       ),
   );
 
-/** The pipeline flags, the file tree and the code pane for one commit. */
+/** The file tree and the code pane for one commit. The tree is the only list of files on the page. */
 const browser = async (browse: Browse): Promise<Node> => {
   const [tree, code] = await Promise.all([
     readTree(browse.connectionId, browse.repo, browse.sha),
@@ -374,7 +312,7 @@ const browser = async (browse: Browse): Promise<Node> => {
   ]);
   return fold<Tree, ApiError, Node>(tree, alert, (listing) =>
     group([
-      signals(listing, browse.linkTo),
+      group(coverageNote(listing.coverage, listing.entries.length, 'files')),
       el(
         'div',
         [['class', 'browser']],
@@ -391,20 +329,21 @@ const browser = async (browse: Browse): Promise<Node> => {
   );
 };
 
-/** Saves the commit on the page under whoever is signed in. The form names no owner, so it cannot name the wrong one. */
-const saveForm = (location: Extract<Location, { view: 'commit' }>): HTMLElement => {
+/**
+ * Saves the open file, at the commit on the page, under whoever is signed in. The request names the
+ * file and no kind: the label on the button is what the service said the file is, and the service
+ * reads the file again when it saves.
+ */
+const saveForm = (
+  location: Extract<Location, { view: 'commit' }>,
+  entry: TreePath,
+  what: string,
+): HTMLElement => {
   const outcome = el('output', [], []);
   const form = el(
     'form',
     [['class', 'save']],
-    [
-      el(
-        'button',
-        [['type', 'submit']],
-        [`Save ${location.ref.type} ${location.ref.name} as a pipeline version`],
-      ),
-      outcome,
-    ],
+    [el('button', [['type', 'submit']], [`Save this ${what}`]), outcome],
   );
 
   const save = async (): Promise<void> => {
@@ -413,6 +352,7 @@ const saveForm = (location: Extract<Location, { view: 'commit' }>): HTMLElement 
       repo: location.repo,
       ref: location.ref,
       sha: location.sha,
+      entry,
     });
     return fold(
       saved,
@@ -468,7 +408,6 @@ export const commitView = async (
             ),
           ],
         ),
-        saveForm(location),
       ],
     ),
     await browser({
@@ -485,6 +424,16 @@ export const commitView = async (
           sha: location.sha,
           open: some(path),
         }),
+      // A file something can run offers to be saved. Any other file is only there to be read.
+      actions: (file): ReadonlyArray<Node> => {
+        switch (file.kind.use) {
+          case 'import':
+            return [saveForm(location, file.path, importName(file.kind))];
+          case 'read':
+          case 'unrecognized':
+            return [];
+        }
+      },
     }),
   ]);
 
@@ -508,6 +457,8 @@ const versionRow = (version: PipelineVersion): HTMLElement =>
     [],
     [
       el('td', [], [slugText(version.repo)]),
+      el('td', [], [el('code', [], [version.entry])]),
+      el('td', [], [savedName(version)]),
       el('td', [], [`${version.savedFrom.type} ${version.savedFrom.name}`]),
       el('td', [], [commitCode(version.sha)]),
       el('td', [], [new Date(version.savedAt).toLocaleString()]),
@@ -535,7 +486,7 @@ const versionsTable = (versions: ReadonlyArray<PipelineVersion>): HTMLElement =>
               el(
                 'tr',
                 [],
-                ['Repo', 'Saved from', 'Pinned commit', 'Saved', ''].map((heading) =>
+                ['Repo', 'File', 'Saved as', 'Saved from', 'Pinned commit', 'Saved', ''].map((heading) =>
                   el('th', [['scope', 'col']], [heading]),
                 ),
               ),
@@ -551,7 +502,7 @@ export const savedView = async (): Promise<Node> => {
     'section',
     [],
     [
-      el('h2', [], ['Saved pipeline versions']),
+      el('h2', [], ['Saved versions']),
       fold<{ readonly versions: ReadonlyArray<PipelineVersion> }, ApiError, Node>(
         list,
         alert,
@@ -577,7 +528,9 @@ export const versionView = async (
           'p',
           [],
           [
-            'A saved pipeline version, pinned to commit ',
+            `A saved ${savedName(version)}: `,
+            el('code', [], [version.entry]),
+            ', pinned to commit ',
             commitCode(version.sha),
             `. It was saved from the ${version.savedFrom.type} `,
             el('strong', [], [version.savedFrom.name]),
@@ -590,9 +543,11 @@ export const versionView = async (
       connectionId: version.connectionId,
       repo: version.repo,
       sha: version.sha,
-      open: location.open,
+      // Opening a saved version shows the file that was saved, until the person picks another.
+      open: foldOption<TreePath, Option<TreePath>>(location.open, () => some(version.entry), some),
       linkTo: (path) =>
         href({ view: 'version', versionId: location.versionId, open: some(path) }),
+      actions: (): ReadonlyArray<Node> => [],
     }),
   ]);
 };

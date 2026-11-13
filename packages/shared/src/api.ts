@@ -147,44 +147,74 @@ export const TreeEntry = z.discriminatedUnion('type', [
 ]);
 export type TreeEntry = z.infer<typeof TreeEntry>;
 
-/**
- * What the tree alone says about running this repo. The three Nextflow files count only at the repo
- * root, where Nextflow looks for them; a Dockerfile counts at any depth, so its paths are listed.
- */
-export const PipelineSignals = z.object({
-  mainNf: z.boolean(),
-  nextflowConfig: z.boolean(),
-  nextflowSchema: z.boolean(),
-  dockerfiles: z.array(TreePath).readonly(),
+/** A commit's whole tree. `truncated` says GitHub cut the listing short, so a file missing from it may still exist. */
+export const Tree = z.object({
+  coverage: Coverage,
+  sha: Sha,
+  entries: z.array(TreeEntry).readonly(),
 });
-export type PipelineSignals = z.infer<typeof PipelineSignals>;
-
-/**
- * A commit's whole tree. When GitHub cuts the listing short the tree cannot answer whether a file is
- * absent, so a truncated tree carries no signals at all.
- */
-export const Tree = z.discriminatedUnion('coverage', [
-  z.object({
-    coverage: z.literal('complete'),
-    sha: Sha,
-    entries: z.array(TreeEntry).readonly(),
-    signals: PipelineSignals,
-  }),
-  z.object({ coverage: z.literal('truncated'), sha: Sha, entries: z.array(TreeEntry).readonly() }),
-]);
 export type Tree = z.infer<typeof Tree>;
 
-/** One file at one commit. Only a `text` body carries content; the other two say why there is none to show. */
+/**
+ * A language as GitHub Linguist names it, beside the editor mode Linguist records for it, which is
+ * what the code pane highlights with.
+ */
+export const Language = z.object({ name: z.string().min(1), highlight: z.string().min(1) });
+export type Language = z.infer<typeof Language>;
+
+/**
+ * The workflow languages a registry files a workflow under, by the names the GA4GH Tool Registry
+ * Service gives them. `NFL` is Nextflow and `SMK` is Snakemake. The registry's fifth type, `GALAXY`,
+ * is left out because Linguist has no name for a Galaxy workflow file, so nothing here could produce it.
+ */
+export const DescriptorType = z.enum(['CWL', 'WDL', 'NFL', 'SMK']);
+export type DescriptorType = z.infer<typeof DescriptorType>;
+
+/**
+ * What a file can be imported as. A workflow is written in a workflow language and names its own
+ * steps; a script is one program an interpreter runs; a notebook is a Jupyter notebook.
+ */
+export const Importable = z.discriminatedUnion('as', [
+  z.object({ as: z.literal('workflow'), descriptorType: DescriptorType }),
+  z.object({ as: z.literal('script') }),
+  z.object({ as: z.literal('notebook') }),
+]);
+export type Importable = z.infer<typeof Importable>;
+
+/**
+ * What a file is, decided from its name and its text by GitHub Linguist's rules, and what that lets
+ * a person do with it. `import` is a file something can run. `read` is a language Linguist knows that
+ * nothing runs directly, a README or a table of data. `unrecognized` is a file Linguist has no name for.
+ */
+export const FileKind = z.discriminatedUnion('use', [
+  z.object({ use: z.literal('import'), language: Language, importable: Importable }),
+  z.object({ use: z.literal('read'), language: Language }),
+  z.object({ use: z.literal('unrecognized') }),
+]);
+export type FileKind = z.infer<typeof FileKind>;
+
+/**
+ * One file at one commit. Only a `text` body carries content, and so only a `text` body has a kind:
+ * the other two say why there is no text to show or to classify.
+ */
 export const FileView = z.discriminatedUnion('body', [
-  z.object({ body: z.literal('text'), path: TreePath, size: z.number().int().nonnegative(), text: z.string() }),
+  z.object({
+    body: z.literal('text'),
+    path: TreePath,
+    size: z.number().int().nonnegative(),
+    text: z.string(),
+    kind: FileKind,
+  }),
   z.object({ body: z.literal('binary'), path: TreePath, size: z.number().int().nonnegative() }),
   z.object({ body: z.literal('too_large'), path: TreePath, size: z.number().int().nonnegative() }),
 ]);
 export type FileView = z.infer<typeof FileView>;
 
 /**
- * A repo pinned to a commit. `sha` is the version; `savedFrom` records the branch or tag the person
- * picked, for display, and nothing ever resolves it again.
+ * One file of a repo, pinned to a commit, as something that can be run. `sha` and `entry` are the
+ * version: the commit fixes every byte of the repo and the entry says which file of it runs.
+ * `language` and `importedAs` are what the service made of that file when it was saved. `savedFrom`
+ * records the branch or tag the person picked, for display, and nothing ever resolves it again.
  */
 export const PipelineVersion = z.object({
   id: VersionId,
@@ -192,6 +222,9 @@ export const PipelineVersion = z.object({
   connectionId: ConnectionId,
   repo: RepoSlug,
   sha: Sha,
+  entry: TreePath,
+  language: Language.shape.name,
+  importedAs: Importable,
   savedFrom: Ref,
   savedAt: z.iso.datetime(),
 });
@@ -201,18 +234,21 @@ export const PipelineVersionList = z.object({ versions: z.array(PipelineVersion)
 export type PipelineVersionList = z.infer<typeof PipelineVersionList>;
 
 /**
- * The caller sends the SHA it was looking at together with the ref it came from. The server saves only
- * when the ref still resolves to that SHA, so nobody saves a commit they did not see.
+ * The caller names the file it wants to import and sends the SHA it was looking at together with the
+ * ref it came from. It does not say what the file is: the server reads the file at that SHA and
+ * decides. The server saves only when the ref still resolves to that SHA, so nobody saves a commit
+ * they did not see.
  */
 export const SaveVersionRequest = z.object({
   connectionId: ConnectionId,
   repo: RepoSlug,
   ref: Ref,
   sha: Sha,
+  entry: TreePath,
 });
 export type SaveVersionRequest = z.infer<typeof SaveVersionRequest>;
 
-/** `existing` means this owner had already saved this repo at this SHA, and `version` is that earlier record. */
+/** `existing` means this owner had already saved this file of this repo at this SHA, and `version` is that earlier record. */
 export const SavedVersion = z.object({
   status: z.enum(['created', 'existing']),
   version: PipelineVersion,
@@ -231,6 +267,7 @@ export const ApiError = z.discriminatedUnion('reason', [
     resource: z.enum(['route', 'connection', 'repo', 'ref', 'commit', 'file', 'pipeline_version']),
   }),
   z.object({ reason: z.literal('not_a_file'), entry: z.enum(['directory', 'symlink', 'submodule']) }),
+  z.object({ reason: z.literal('not_importable'), path: TreePath }),
   z.object({ reason: z.literal('rate_limited'), resetAt: z.iso.datetime() }),
   z.object({ reason: z.literal('ref_moved'), ref: Ref, expected: Sha, actual: Sha }),
   z.object({ reason: z.literal('internal') }),
