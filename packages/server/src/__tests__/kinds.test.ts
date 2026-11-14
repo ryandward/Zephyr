@@ -10,6 +10,7 @@ import {
   FileView,
   PipelineVersionList,
   SavedVersion,
+  TextFile,
   type FileKind,
 } from '@zephyr/shared';
 import { describe, expect, it } from 'vitest';
@@ -54,7 +55,7 @@ const recorded = <T>(run: (api: Api) => Promise<T>): Promise<T> =>
   );
 
 const kindOf = async (api: Api, path: string): Promise<FileKind> =>
-  FileView.options[0].parse(await api.get(`${AT_A}/file?path=${path}`, 200, FileView)).kind;
+  TextFile.parse(await api.get(`${AT_A}/file?path=${path}`, 200, FileView)).kind;
 
 const save = (entry: string): unknown => ({
   connectionId: PUBLIC,

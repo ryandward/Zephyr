@@ -53,10 +53,11 @@ const OnlyCredentials = z.tuple([
   z.object({ access_token: z.instanceof(Uint8Array), refresh_token: z.instanceof(Uint8Array) }),
 ]);
 const SessionHashes = z.array(z.object({ id_hash: z.string() })).readonly();
-const Count = z.tuple([z.object({ rows: z.number() })]);
+/** A count comes back as one row, and the number in it is all a test reads. */
+const Count = z.tuple([z.object({ rows: z.number() })]).transform(([counted]) => counted.rows);
 
 const credentialRows = (db: DatabaseSync): number =>
-  Count.parse(db.prepare('SELECT count(*) AS rows FROM github_credentials').all())[0].rows;
+  Count.parse(db.prepare('SELECT count(*) AS rows FROM github_credentials').all());
 
 const sessionHashes = (db: DatabaseSync): ReadonlyArray<string> =>
   SessionHashes.parse(db.prepare('SELECT id_hash FROM sessions').all()).map((row) => row.id_hash);
@@ -75,10 +76,11 @@ describe('the credential store', () => {
     expect(SEALER.open('github:1001/access_token', sealed.access_token)).toBe('ghu_alice_first');
     expect(SEALER.open('github:1001/refresh_token', sealed.refresh_token)).toBe('ghr_alice_first');
 
-    // Without the key, neither column holds a byte sequence GitHub would accept.
-    const bytes = Buffer.concat([sealed.access_token, sealed.refresh_token]);
-    expect(bytes.includes('ghu_alice_first')).toBe(false);
-    expect(bytes.includes('ghr_alice_first')).toBe(false);
+    // Without the key, neither column holds a byte sequence GitHub would accept. Read one character
+    // to a byte, the two columns are text a token would show up in if its bytes were there.
+    const stored = Buffer.concat([sealed.access_token, sealed.refresh_token]).toString('latin1');
+    expect(stored).not.toContain('ghu_alice_first');
+    expect(stored).not.toContain('ghr_alice_first');
 
     // The session row is a hash, so it is not a value the service would accept as a cookie either.
     expect(sessionHashes(db).map((hash) => hash.includes(sessionId))).toEqual([false]);

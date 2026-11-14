@@ -220,9 +220,12 @@ export const spying = (
   };
 };
 
+/** The headers of a request that carries a credential. A request with none does not fit. */
+const Credentialed = z.object({ authorization: z.string() });
+
 /** The credential a request to GitHub carried. A request with none fails the test that asks. */
 export const authorizationOf = (call: Call): string =>
-  must(call.init.headers.get('authorization'), `${call.url} was asked with no credential`);
+  Credentialed.parse(Object.fromEntries(call.init.headers)).authorization;
 
 export const loginOver = (fetch: Fetch): GitHubLogin =>
   githubLogin({
@@ -329,16 +332,24 @@ const headersOf = (pairs: ReadonlyArray<Header>): Headers => {
   return headers;
 };
 
+/**
+ * Reads a reply as the one the test named: its status first, so a reply with another status is
+ * refused with what the service actually said, and then its body, by the schema the client uses.
+ */
 const read = async <S extends z.ZodType>(
   response: Response,
   status: number,
   body: S,
 ): Promise<z.infer<S>> => {
   const text = await response.text();
-  if (response.status !== status) {
-    throw new Error(`expected ${status} from ${response.url}, got ${response.status}: ${text}`);
-  }
-  return body.parse(JSON.parse(text));
+  const Named = z.object({
+    status: z.literal(
+      status,
+      `expected ${status} from ${response.url}, got ${response.status}: ${text}`,
+    ),
+    text: z.string(),
+  });
+  return body.parse(JSON.parse(Named.parse({ status: response.status, text }).text));
 };
 
 /** Serves the app on a free loopback port for as long as `run` takes, then closes the socket. */

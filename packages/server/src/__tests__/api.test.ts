@@ -11,6 +11,7 @@ import {
   RefListing,
   RepoList,
   ResolvedRef,
+  TextFile,
   Tree,
 } from '@zephyr/shared';
 import { describe, expect, it } from 'vitest';
@@ -132,7 +133,7 @@ describe('browsing a repo through the public connection', () => {
     recorded(async (api) => {
       const file = await api.get(`${AT_A}/file?path=main.nf`, 200, FileView);
       expect(file).toMatchObject({ body: 'text', path: 'main.nf', size: 18713 });
-      const text = FileView.options[0].parse(file).text;
+      const text = TextFile.parse(file).text;
       expect(new TextEncoder().encode(text)).toHaveLength(18713);
       expect(text.startsWith('// This process should automatically succeed\n')).toBe(true);
     }));

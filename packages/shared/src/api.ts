@@ -193,18 +193,22 @@ export const FileKind = z.discriminatedUnion('use', [
 ]);
 export type FileKind = z.infer<typeof FileKind>;
 
+/** A file whose text the service read, with what that text says the file is. */
+export const TextFile = z.object({
+  body: z.literal('text'),
+  path: TreePath,
+  size: z.number().int().nonnegative(),
+  text: z.string(),
+  kind: FileKind,
+});
+export type TextFile = z.infer<typeof TextFile>;
+
 /**
  * One file at one commit. Only a `text` body carries content, and so only a `text` body has a kind:
  * the other two say why there is no text to show or to classify.
  */
 export const FileView = z.discriminatedUnion('body', [
-  z.object({
-    body: z.literal('text'),
-    path: TreePath,
-    size: z.number().int().nonnegative(),
-    text: z.string(),
-    kind: FileKind,
-  }),
+  TextFile,
   z.object({ body: z.literal('binary'), path: TreePath, size: z.number().int().nonnegative() }),
   z.object({ body: z.literal('too_large'), path: TreePath, size: z.number().int().nonnegative() }),
 ]);

@@ -9,18 +9,20 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   FileView,
   fold,
-  must,
   ok,
   PipelineVersion,
+  RefEntry,
   RefListing,
   RepoList,
   ResolvedRef,
   SavedVersion,
   slugText,
+  TextFile,
   Tree,
   type RepoSlug,
 } from '@zephyr/shared';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { createApp } from '../app.js';
 import { readConfig, type Config, type UnusableEnvironment } from '../config.js';
 import { connectionsOf } from '../connections.js';
@@ -48,6 +50,15 @@ const publicRepos = fold<Config, UnusableEnvironment, ReadonlyArray<RepoSlug>>(
   (usable) => usable.publicRepos,
 );
 const now = (): Date => new Date();
+
+/**
+ * The tags of a repo that has at least one, with the one GitHub lists first named apart from the
+ * rest. A repo with no tag does not fit, and each of the three has many.
+ */
+const Tagged = z
+  .tuple([RefEntry])
+  .rest(RefEntry)
+  .transform(([listedFirst, ...others]) => ({ listedFirst, others }));
 
 const liveApp = async (): Promise<Served> => {
   const login = loginOver(fetch);
@@ -89,7 +100,7 @@ describe('the configured public repos, read from the real GitHub API', () => {
 
         const refs = await api.get(`${base}/refs`, 200, RefListing);
         expect(refs.branches.entries.map((branch) => branch.name)).toContain(refs.defaultBranch);
-        const tag = must(refs.tags.entries[0], `${slugText(repo)} has at least one tag`);
+        const tag = Tagged.parse(refs.tags.entries).listedFirst;
 
         const branchQuery = `type=branch&name=${encodeURIComponent(refs.defaultBranch)}`;
         const branch = await api.get(`${base}/resolve?${branchQuery}`, 200, ResolvedRef);
@@ -103,7 +114,7 @@ describe('the configured public repos, read from the real GitHub API', () => {
         expect(tree.coverage).toBe('complete');
         expect(tree.entries.map((entry) => entry.path)).toContain('main.nf');
 
-        const mainNf = FileView.options[0].parse(
+        const mainNf = TextFile.parse(
           await api.get(`${base}/commits/${resolved.sha}/file?path=main.nf`, 200, FileView),
         );
         expect(mainNf.text).toContain('workflow');

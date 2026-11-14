@@ -4,9 +4,10 @@
  * as the caller, so a copy saves a download and never stands in for GitHub's answer.
  */
 import { DatabaseSync } from 'node:sqlite';
-import { ErrorBody, FileView, must } from '@zephyr/shared';
+import { ErrorBody, FileView, TextFile } from '@zephyr/shared';
 import type { Express } from 'express';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import type { Fetch } from '../github/client.js';
 import { openPipelineVersions } from '../store/pipeline_versions.js';
 import {
@@ -58,8 +59,11 @@ const ask = (base: string, path: string, sent: ReadonlyArray<Header>): Promise<R
   return fetch(`${base}${path}`, { headers });
 };
 
+/** The headers of a reply a browser may keep a copy of. A reply that carries no validator does not fit. */
+const Validated = z.object({ etag: z.string() });
+
 const validatorOf = (reply: Response): string =>
-  must(reply.headers.get('etag'), 'the reply carries no validator');
+  Validated.parse(Object.fromEntries(reply.headers)).etag;
 
 /**
  * What a browser sends when it checks a copy it holds, which is what the GUI's `cache: 'no-cache'`
@@ -87,7 +91,9 @@ describe("the browser's copy of a file at a commit", () => {
     await withServer(app, async (base) => {
       const first = await ask(base, FILE, [cookie]);
       expect(first.status).toBe(200);
-      expect(first.headers.get('cache-control')).toBe('private, no-cache');
+      expect(Object.fromEntries(first.headers)).toMatchObject({
+        'cache-control': 'private, no-cache',
+      });
       expect(FileView.parse(await first.json())).toMatchObject({ body: 'text', path: 'main.nf' });
       expect(spy.calls()).toHaveLength(1);
 
@@ -136,7 +142,7 @@ describe("the browser's copy of a file at a commit", () => {
         reason: 'not_found',
         resource: 'file',
       });
-      expect(refused.headers.get('cache-control')).toBe('no-store');
+      expect(Object.fromEntries(refused.headers)).toMatchObject({ 'cache-control': 'no-store' });
     });
   });
 
@@ -151,7 +157,7 @@ describe("the browser's copy of a file at a commit", () => {
         [cookie].concat(checking('W/"4b03-wWxZk1J0nAq3cXHh0k0b2oQmC1E"')),
       );
       expect(stale.status).toBe(200);
-      expect(FileView.options[0].parse(await stale.json()).kind).toMatchObject({ use: 'import' });
+      expect(TextFile.parse(await stale.json()).kind).toMatchObject({ use: 'import' });
 
       // The tree at the same commit is a different reply, so the file's validator does not confirm it.
       const file = validatorOf(await ask(base, FILE, [cookie]));
