@@ -3,7 +3,14 @@
  * to show. What the file is comes with it from the service, which asked GitHub Linguist; this module
  * holds no table of names or extensions.
  */
-import { orFail, type FileKind, type FileView } from '@zephyr/shared';
+import {
+  foldOption,
+  none,
+  some,
+  type FileKind,
+  type FileView,
+  type Option,
+} from '@zephyr/shared';
 import hljs from 'highlight.js/lib/common';
 import dockerfile from 'highlight.js/lib/languages/dockerfile';
 import groovy from 'highlight.js/lib/languages/groovy';
@@ -16,10 +23,16 @@ hljs.registerLanguage('groovy', groovy);
 const HIGHLIGHT_LIMIT = 200_000;
 
 const PLAIN = 'plaintext';
-const NO_GRAMMAR = { grammar: 'none' } as const;
 
 /** A text file as the pane shows it: the one body that has content, and so the one that has a kind. */
 export type OpenText = Extract<FileView, { body: 'text' }>;
+
+/**
+ * The name again when highlight.js has a grammar under it, as its own name for a language or as an
+ * alias of one. It has none for a name it was never taught, and that is the one reason this is empty.
+ */
+const known = (name: string): Option<string> =>
+  hljs.getLanguage(name) === undefined ? none : some(name);
 
 /**
  * The highlight.js grammar for a file. Linguist records an editor mode for each language, and
@@ -31,15 +44,17 @@ const grammarOf = (kind: FileKind): string => {
     case 'unrecognized':
       return PLAIN;
     case 'import':
-    case 'read': {
-      const grammar = orFail(
-        [kind.language.highlight, kind.language.name.toLowerCase()].find(
-          (name) => orFail(hljs.getLanguage(name), NO_GRAMMAR).ok,
-        ),
-        NO_GRAMMAR,
+    case 'read':
+      return foldOption(
+        known(kind.language.highlight),
+        () =>
+          foldOption(
+            known(kind.language.name.toLowerCase()),
+            () => PLAIN,
+            (name) => name,
+          ),
+        (mode) => mode,
       );
-      return grammar.ok ? grammar.value : PLAIN;
-    }
   }
 };
 
