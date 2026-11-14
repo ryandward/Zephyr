@@ -37,7 +37,7 @@ import {
   saveVersion,
 } from './api.js';
 import { codePane, type OpenText } from './code.js';
-import { el, group, link, type Attributes } from './dom.js';
+import { el, group, link, type Attributes, type Children } from './dom.js';
 import { importName, savedName } from './kind.js';
 import { href, refParam, type Location } from './location.js';
 import { fileTree } from './tree.js';
@@ -46,29 +46,48 @@ import { fileTree } from './tree.js';
 const SIGN_IN = '/auth/github';
 const SIGN_OUT = '/auth/logout';
 
-const shortSha = (sha: Sha): string => sha.slice(0, 10);
+/**
+ * A commit, by its SHA. The element holds all forty characters, so copying it or searching the page
+ * finds the whole SHA, and the stylesheet shows the first ten of them.
+ */
+const commitCode = (sha: Sha): HTMLElement =>
+  el(
+    'code',
+    [
+      ['class', 'sha'],
+      ['title', sha],
+    ],
+    [sha],
+  );
 
-const describe = (error: ApiError): string => {
+const describe = (error: ApiError): Children => {
   switch (error.reason) {
     case 'invalid_request':
-      return `The request was refused: ${error.issues.join('; ')}`;
+      return [`The request was refused: ${error.issues.join('; ')}`];
     case 'unauthenticated':
-      return 'You are signed out, or GitHub no longer honours the access you granted.';
+      return ['You are signed out, or GitHub no longer honours the access you granted.'];
     case 'not_found':
-      return `That ${error.resource.replace('_', ' ')} was not found.`;
+      return [`That ${error.resource.replace('_', ' ')} was not found.`];
     case 'not_a_file':
-      return `That path is a ${error.entry}, not a file.`;
+      return [`That path is a ${error.entry}, not a file.`];
     case 'not_importable':
-      return `${error.path} is not a workflow, a script or a notebook, so there is nothing in it to save.`;
+      return [
+        `${error.path} is not a workflow, a script or a notebook, so there is nothing in it to save.`,
+      ];
     case 'rate_limited':
-      return `GitHub's rate limit is spent. It reopens at ${new Date(error.resetAt).toLocaleTimeString()}.`;
+      return [
+        `GitHub's rate limit is spent. It reopens at ${new Date(error.resetAt).toLocaleTimeString()}.`,
+      ];
     case 'ref_moved':
-      return (
-        `The ${error.ref.type} ${error.ref.name} now points at ${shortSha(error.actual)}, ` +
-        `not at the ${shortSha(error.expected)} this page shows. Nothing was saved.`
-      );
+      return [
+        `The ${error.ref.type} ${error.ref.name} now points at `,
+        commitCode(error.actual),
+        ', not at the ',
+        commitCode(error.expected),
+        ' this page shows. Nothing was saved.',
+      ];
     case 'internal':
-      return 'The server failed. Its log has the cause.';
+      return ['The server failed. Its log has the cause.'];
   }
 };
 
@@ -79,7 +98,7 @@ const alert = (error: ApiError): HTMLElement => {
       return el(
         'p',
         [['role', 'alert']],
-        [describe(error), ' ', link(SIGN_IN, ['Sign in with GitHub'])],
+        describe(error).concat([' ', link(SIGN_IN, ['Sign in with GitHub'])]),
       );
     case 'invalid_request':
     case 'not_found':
@@ -88,7 +107,7 @@ const alert = (error: ApiError): HTMLElement => {
     case 'rate_limited':
     case 'ref_moved':
     case 'internal':
-      return el('p', [['role', 'alert']], [describe(error)]);
+      return el('p', [['role', 'alert']], describe(error));
   }
 };
 
@@ -137,8 +156,6 @@ export const accountBar = (account: Account): Node =>
     ],
     [`Signed in as ${account.login} `, el('button', [['type', 'submit']], ['Sign out'])],
   );
-
-const commitCode = (sha: Sha): HTMLElement => el('code', [['title', sha]], [shortSha(sha)]);
 
 const repoItem = (connectionId: ConnectionId, repo: Repo): HTMLElement =>
   el(

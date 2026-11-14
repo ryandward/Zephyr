@@ -41,6 +41,15 @@ h1 a {
   text-decoration: none;
 }
 
+/* A commit shows as the first ten characters of its SHA. The element holds all forty, and its font is monospace, so ten of its characters are exactly ten `ch` wide. */
+.sha {
+  display: inline-block;
+  max-width: 10ch;
+  overflow: hidden;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
 [role='alert'] {
   border-left: 0.25rem solid;
   padding-left: 0.75rem;
