@@ -5,6 +5,9 @@ node_modules
 dist/
 *.tsbuildinfo
 
+# The documentation site `npm run docs` builds
+_site/
+
 # The SQLite file that holds saved pipeline versions
 data/
 

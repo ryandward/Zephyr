@@ -1,5 +1,9 @@
 # Zephyr
 
+**[Documentation](https://sturdy-chainsaw-zqz2zwl.pages.github.io/)**: this guide, with a page for
+every module and every shape the API sends, built from the code on each push to `main`. It opens for
+anyone who can read this repo.
+
 Zephyr lets a person import their own code from GitHub so that it can be run later. They sign in with
 GitHub, browse the repos they can reach, open a file, and save it at a pinned commit as a workflow, a
 script or a notebook.
@@ -167,6 +171,21 @@ tests say so where they use them:
 
 `npm run test:live` reads the three default public repos with no credential. One run spends 30 of the
 60 requests an hour GitHub allows an anonymous address.
+
+## Build the documentation
+
+```sh
+npm run docs       # writes the site to _site
+```
+
+The site is this README as the guide, and a page for every module, written by
+[TypeDoc](https://typedoc.org) from the comment at the top of each file and the comments on what the
+file exports. The shapes the API sends are the pages of `@zephyr/shared`. Nothing is written for the
+site alone, so it says what the code says. A warning fails the build: a type a page mentions and
+does not show, or a link that goes nowhere.
+
+A push to `main` builds the same site in GitHub Actions and publishes it to GitHub Pages
+(`.github/workflows/docs.yml`), and a pull request builds it as a check.
 
 ## Configuration
 

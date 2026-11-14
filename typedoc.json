@@ -1,0 +1,18 @@
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "name": "Zephyr",
+  "entryPointStrategy": "packages",
+  "entryPoints": ["packages/shared", "packages/server", "packages/client"],
+  "packageOptions": {
+    "entryPointStrategy": "expand",
+    "entryPoints": ["src"],
+    "exclude": ["**/__tests__/**", "**/*.test.ts", "**/shared/src/index.ts"]
+  },
+  "plugin": ["typedoc-plugin-zod"],
+  "readme": "README.md",
+  "out": "_site",
+  "treatWarningsAsErrors": true,
+  "navigationLinks": {
+    "Repository": "https://github.com/Nurture-Bio/Zephyr"
+  }
+}

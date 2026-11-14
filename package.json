@@ -14,10 +14,13 @@
     "dev": "npm run build -w packages/shared && npm run build -w packages/server && concurrently -n shared,tsc,api,gui -c gray,gray,green,cyan \"npm run watch -w packages/shared\" \"npm run watch -w packages/server\" \"node --env-file-if-exists=.env --watch packages/server/dist/server.js\" \"npm run dev -w packages/client\"",
     "typecheck": "npm run build -w packages/shared && tsc --noEmit -p packages/server && tsc --noEmit -p packages/client",
     "test": "vitest run",
-    "test:live": "vitest run --config vitest.live.config.ts"
+    "test:live": "vitest run --config vitest.live.config.ts",
+    "docs": "npm run build -w packages/shared && typedoc"
   },
   "devDependencies": {
     "concurrently": "^9.0.0",
+    "typedoc": "^0.28.20",
+    "typedoc-plugin-zod": "^1.4.3",
     "typescript": "^6.0.3",
     "vitest": "^4.1.2"
   }
