@@ -2,6 +2,8 @@
  * The JSON API. Every route reads who is calling from the session, parses its request with a schema,
  * runs one operation that returns a result, and writes that result out; a failure no operation names
  * reaches the error handler at the bottom and becomes a 500.
+ *
+ * @module
  */
 import { randomUUID } from 'node:crypto';
 import {

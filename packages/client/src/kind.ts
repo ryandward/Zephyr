@@ -1,6 +1,8 @@
 /**
  * What a person calls the thing a file can be saved as. The language is GitHub Linguist's name for it
  * and the noun is the class it is saved under: "Nextflow workflow", "Python script".
+ *
+ * @module
  */
 import type { FileKind, Importable, PipelineVersion } from '@zephyr/shared';
 

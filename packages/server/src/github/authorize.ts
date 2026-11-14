@@ -1,3 +1,9 @@
+/**
+ * The credential a request to GitHub carries. The client asks for it before each request and adds
+ * whatever headers come back, so no token is ever held by the code that talks to GitHub.
+ *
+ * @module
+ */
 import type { AccessToken } from './tokens.js';
 
 /** One header a credential adds to a GitHub request. */

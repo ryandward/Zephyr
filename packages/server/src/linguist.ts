@@ -4,6 +4,8 @@
  * record for that language says which interpreters run it, if any. This module keeps no list of file
  * names or extensions of its own; it only joins Linguist's answer to the three questions an import
  * asks of it.
+ *
+ * @module
  */
 import type { FileKind, Importable, Language, TreePath } from '@zephyr/shared';
 import linguist from 'linguist-js';

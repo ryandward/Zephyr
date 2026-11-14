@@ -1,6 +1,8 @@
 /**
  * The shell: it reads the environment, opens the database, wires the GitHub App's login to the
  * store that keeps its tokens, and starts listening. Every decision lives in the modules it calls.
+ *
+ * @module
  */
 import { once } from 'node:events';
 import { mkdirSync } from 'node:fs';

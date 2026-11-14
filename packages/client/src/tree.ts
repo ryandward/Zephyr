@@ -3,6 +3,8 @@
  * the open file sits inside it, and a file is a link. Each level is made by grouping the paths under
  * one directory by their first name, so a directory's list is built together with everything that
  * goes into it, and nothing depends on the order the listing came in.
+ *
+ * @module
  */
 import { foldOption, type Option, type TreeEntry, type TreePath } from '@zephyr/shared';
 import { el, link } from './dom.js';

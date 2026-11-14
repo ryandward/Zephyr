@@ -1,6 +1,8 @@
 /**
  * The process environment, read once at startup. This schema is the only place a missing variable
  * gets its default, and the three that have none are the secrets no default could stand in for.
+ *
+ * @module
  */
 import { createSecretKey, type KeyObject } from 'node:crypto';
 import { fail, ok, RepoSlugText, type RepoSlug, type Result } from '@zephyr/shared';

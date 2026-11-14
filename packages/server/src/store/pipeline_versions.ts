@@ -5,6 +5,8 @@
  *
  * The first slice kept repo-level pins in a `pipeline_versions` table that named no file. A pin with
  * no entry cannot be read as one of these rows, so that table is left as it was and nothing reads it.
+ *
+ * @module
  */
 import type { DatabaseSync } from 'node:sqlite';
 import {

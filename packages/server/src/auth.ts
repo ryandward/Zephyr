@@ -3,6 +3,8 @@
  * to GitHub, never to Zephyr: the service sends them to GitHub's own page, takes back a code, and
  * trades it for tokens it then keeps to itself. The browser only ever holds an opaque session id in a
  * cookie that scripts cannot read.
+ *
+ * @module
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { fail, ok, type ApiError, type Result } from '@zephyr/shared';

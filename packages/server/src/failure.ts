@@ -3,6 +3,8 @@
  * told them as they are. One is not: GitHub answering in a way the service has no answer of its own
  * for. That one travels as a value like the rest, and the edge that writes the reply puts what GitHub
  * said in the log and tells the caller `internal`.
+ *
+ * @module
  */
 import type { ApiError } from '@zephyr/shared';
 

@@ -1,6 +1,8 @@
 /**
  * The screens: signing in, a repo list, a branch and tag picker, a file tree beside a code pane, and
  * the saved versions. Each one fetches what it shows from the JSON API and returns plain DOM nodes.
+ *
+ * @module
  */
 import {
   fold,

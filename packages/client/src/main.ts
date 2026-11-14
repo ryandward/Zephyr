@@ -1,3 +1,9 @@
+/**
+ * The page's entry. It builds the frame every screen sits in, asks who is signed in, and draws the
+ * screen the address names, or the sign-in screen for a browser with no session.
+ *
+ * @module
+ */
 import { whoAmI } from './api.js';
 import { el, link } from './dom.js';
 import { href, readLocation, type Location } from './location.js';

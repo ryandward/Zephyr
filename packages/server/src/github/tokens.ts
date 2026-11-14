@@ -1,6 +1,8 @@
 /**
  * What GitHub hands a signed-in person's session. The two tokens are branded apart, so the one that
  * mints new tokens can never be sent where the one that reads repos belongs.
+ *
+ * @module
  */
 import { z } from 'zod';
 

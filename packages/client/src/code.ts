@@ -2,6 +2,8 @@
  * The read-only code pane: one file's text with syntax highlighting, or the reason there is no text
  * to show. What the file is comes with it from the service, which asked GitHub Linguist; this module
  * holds no table of names or extensions.
+ *
+ * @module
  */
 import {
   foldOption,

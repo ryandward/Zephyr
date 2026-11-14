@@ -3,6 +3,8 @@
  * with a fresh nonce each time, and it is bound to a context the caller names: opening it under any
  * other context fails, so a sealed token copied into another owner's row or another column cannot be
  * read back. A value that was altered, or sealed under another key, fails the same way, by throwing.
+ *
+ * @module
  */
 import { createCipheriv, createDecipheriv, randomBytes, type KeyObject } from 'node:crypto';
 

@@ -1,6 +1,8 @@
 /**
  * The GUI builds plain DOM nodes with no framework. Text always goes in as a text node, so nothing
  * read from a repo is ever parsed as HTML.
+ *
+ * @module
  */
 export type Attributes = ReadonlyArray<readonly [name: string, value: string]>;
 export type Children = ReadonlyArray<Node | string>;

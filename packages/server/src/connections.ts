@@ -3,6 +3,8 @@
  * hands out a reader for each of them. Every connection of one request reads through the same GitHub
  * client, which carries that person's own token, so GitHub answers each call with their permissions
  * and bills it to their rate limit.
+ *
+ * @module
  */
 import {
   collect,

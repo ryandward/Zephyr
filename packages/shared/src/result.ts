@@ -1,6 +1,8 @@
 /**
  * The one shape every fallible function in Zephyr returns. A failure a caller acts on comes back as a
  * value with a named reason; a failure nobody handles is thrown and reaches the process.
+ *
+ * @module
  */
 export type Result<T, E> =
   | { readonly ok: true; readonly value: T }

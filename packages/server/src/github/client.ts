@@ -1,6 +1,8 @@
 /**
  * Every call Zephyr makes to GitHub. The service reads repos through the REST API only: nothing is
  * cloned, and every reply is parsed into the API's own types before it leaves this file.
+ *
+ * @module
  */
 import {
   fail,

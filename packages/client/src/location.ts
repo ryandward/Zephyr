@@ -2,6 +2,8 @@
  * The address bar is the GUI's only state. Every screen is a query string, so a link is a plain
  * `<a href>`, the ref picker is a plain GET form, and reloading or sharing a URL shows the same screen.
  * No address names a person: whose saved versions a screen shows is decided by who is signed in.
+ *
+ * @module
  */
 import {
   ConnectionId,

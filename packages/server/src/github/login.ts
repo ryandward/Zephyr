@@ -2,6 +2,8 @@
  * GitHub's web application flow for a GitHub App: the address a person is sent to so they can grant
  * access, and the two exchanges at the token endpoint, a code for the first pair of tokens and a
  * refresh token for the next pair.
+ *
+ * @module
  */
 import { fail, ok, type Result } from '@zephyr/shared';
 import type { Fetch } from './client.js';
@@ -28,8 +30,8 @@ export type LoginDeps = {
 };
 
 /** GitHub issued nothing because what the person held is no longer good. Starting over is the answer. */
-const REFUSED = { grant: 'refused' } as const;
-export type Refused = typeof REFUSED;
+export type Refused = { readonly grant: 'refused' };
+const REFUSED: Refused = { grant: 'refused' };
 
 /**
  * Why the token endpoint issued nothing. `refused` is the person's to fix, by signing in again.

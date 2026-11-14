@@ -1,6 +1,8 @@
 /**
  * GitHub's REST payloads, read once. Each schema names only the fields Zephyr uses and hands back the
  * API's own shape, so no GitHub field name travels further into the service than this file.
+ *
+ * @module
  */
 import { RefEntry, RefName, Repo, Sha, TreeEntry, TreePath } from '@zephyr/shared';
 import { z } from 'zod';

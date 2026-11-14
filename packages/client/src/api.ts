@@ -1,6 +1,8 @@
 /**
  * The GUI's only way to data: the JSON API, with every reply parsed by the schema the server shares.
  * A reply the schema refuses is thrown, and the page says it failed instead of drawing half of it.
+ *
+ * @module
  */
 import {
   Account,

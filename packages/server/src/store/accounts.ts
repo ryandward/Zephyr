@@ -6,6 +6,8 @@
  * Nothing here is a system of record. A token is something GitHub hands out again when the person
  * signs in again, and a saved pipeline version is a commit SHA that needs no token, so both tables can
  * be emptied at any time and all it costs is one more sign-in.
+ *
+ * @module
  */
 import { createHash, randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -57,14 +59,15 @@ export const SessionId = z
   .brand<'SessionId'>();
 export type SessionId = z.infer<typeof SessionId>;
 
-type Unauthenticated = Extract<ApiError, { reason: 'unauthenticated' }>;
+/** Nobody is signed in: no session, a session that ended, or a grant GitHub no longer honours. */
+export type Unauthenticated = Extract<ApiError, { reason: 'unauthenticated' }>;
 const UNAUTHENTICATED: Unauthenticated = { reason: 'unauthenticated' };
 
 /**
  * Why an owner has no token to read GitHub with. They are signed in nowhere, or GitHub gave no
  * verdict on the refresh token they hold, which leaves them signed in and this one request unanswered.
  */
-type NoToken = Unauthenticated | UnexpectedReply;
+export type NoToken = Unauthenticated | UnexpectedReply;
 
 const Credentials = z
   .object({

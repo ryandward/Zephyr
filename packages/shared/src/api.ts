@@ -1,6 +1,8 @@
 /**
  * The JSON API's vocabulary. The server returns these shapes and the client parses them, so each one
  * is a schema first and a type second: a value is checked once, where it crosses the wire.
+ *
+ * @module
  */
 import { z } from 'zod';
 
