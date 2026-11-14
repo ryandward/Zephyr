@@ -1,7 +1,6 @@
-import { must } from '@zephyr/shared';
 import { whoAmI } from './api.js';
-import { el } from './dom.js';
-import { readLocation, type Location } from './location.js';
+import { el, link } from './dom.js';
+import { href, readLocation, type Location } from './location.js';
 import './style.css';
 import {
   accountBar,
@@ -34,8 +33,32 @@ const render = (location: Location): Promise<Node> => {
   }
 };
 
-const root = must(document.querySelector('main'), 'index.html has a main element');
-const account = must(document.querySelector('#account'), 'index.html has an account element');
+/**
+ * The page's frame. It is built here, and not written into `index.html`, so this script holds the two
+ * elements it goes on to fill: who is signed in, and the screen.
+ */
+const account = el('div', [['id', 'account']], []);
+const screen = el('main', [], [el('p', [], ['Loading...'])]);
+
+document.body.append(
+  el(
+    'header',
+    [],
+    [
+      el('h1', [], [link(href({ view: 'repos' }), ['Zephyr'])]),
+      el(
+        'nav',
+        [['aria-label', 'Sections']],
+        [
+          link(href({ view: 'repos' }), ['Repos']),
+          link(href({ view: 'saved' }), ['Saved versions']),
+        ],
+      ),
+      account,
+    ],
+  ),
+  screen,
+);
 
 /** Every screen belongs to someone, so the page first asks who is signed in and shows nothing else until it knows. */
 const page = async (): Promise<Node> => {
@@ -46,9 +69,9 @@ const page = async (): Promise<Node> => {
 };
 
 page()
-  .then((view) => root.replaceChildren(view))
+  .then((view) => screen.replaceChildren(view))
   .catch((error: unknown) => {
-    root.replaceChildren(
+    screen.replaceChildren(
       el('p', [['role', 'alert']], ['This page failed to load. The browser console has the cause.']),
     );
     throw error;
