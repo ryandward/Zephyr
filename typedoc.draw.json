@@ -1,0 +1,12 @@
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "name": "Zephyr",
+  "entryPointStrategy": "merge",
+  "entryPoints": ["packages/docs/dist/model.named.json"],
+  "readme": "README.md",
+  "out": "_site",
+  "navigationLinks": {
+    "Repository": "https://github.com/Nurture-Bio/Zephyr"
+  },
+  "treatWarningsAsErrors": true
+}

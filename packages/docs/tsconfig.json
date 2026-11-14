@@ -1,0 +1,10 @@
+{
+  // The compiler settings for the Node the documentation is built on (.node-version).
+  "extends": "@tsconfig/node24/tsconfig.json",
+  "compilerOptions": {
+    "moduleResolution": "NodeNext",
+    "outDir": "./dist",
+    "rootDir": "./src"
+  },
+  "include": ["src"]
+}

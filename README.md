@@ -184,10 +184,17 @@ file exports. The shapes the API sends are the pages of `@zephyr/shared`. Nothin
 site alone, so it says what the code says. A warning fails the build: a type a page mentions and
 does not show, or a link that goes nowhere.
 
-A signature is shown with the types its source writes, so `Promise<Result<Account, ApiError>>` reads
-as that, with each name a link to its shape. TypeScript does not keep the name of a type read off a
-schema, and TypeDoc would otherwise write both shapes out in full on every function that mentions
-them. `docs/typedoc/as-written.mjs` is the small plugin that puts the written types back.
+TypeScript does not keep the name of a type read off a schema, so TypeDoc on its own writes a shape
+out in full wherever a function or another shape mentions it. The build is therefore three steps:
+
+1. TypeDoc reads the code and writes what it found to a model file (`typedoc.read.json`).
+2. `packages/docs` names the shapes in that file. Wherever a type is written out and is spelled
+   exactly like a shape the code declares under one name, the writing becomes that name, a link to
+   the page that shows the shape.
+3. TypeDoc draws the site from the named model (`typedoc.draw.json`).
+
+So a function reads `Promise<Result<Account, ApiError>>` and a saved version reads `sha: Sha`. A
+shape's own page is the one place it is written in full.
 
 A push to `main` builds the same site in GitHub Actions and publishes it to GitHub Pages
 (`.github/workflows/docs.yml`), and a pull request builds it as a check.
@@ -292,6 +299,8 @@ rate limit.
   - `src/auth.ts` decides who a request is from.
   - `src/linguist.ts` decides what a file is.
 - `packages/client`: a thin GUI over the API. Vanilla TypeScript, plain HTML, no framework.
+- `packages/docs`: the step of the documentation build that names shapes. It reads and writes
+  TypeDoc's model as a file and touches nothing of TypeDoc's while it runs.
 
 ## What it does not do yet
 
