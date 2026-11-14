@@ -8,6 +8,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import {
   FileView,
+  fold,
   must,
   ok,
   PipelineVersion,
@@ -17,10 +18,11 @@ import {
   SavedVersion,
   slugText,
   Tree,
+  type RepoSlug,
 } from '@zephyr/shared';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../app.js';
-import { readConfig } from '../config.js';
+import { readConfig, type Config, type UnusableEnvironment } from '../config.js';
 import { connectionsOf } from '../connections.js';
 import { anonymous } from '../github/authorize.js';
 import { createGitHub } from '../github/client.js';
@@ -40,6 +42,11 @@ import {
 
 /** Only the secrets are set, so these are the three repos the service ships configured with. */
 const config = readConfig(ENVIRONMENT);
+const publicRepos = fold<Config, UnusableEnvironment, ReadonlyArray<RepoSlug>>(
+  config,
+  () => [],
+  (usable) => usable.publicRepos,
+);
 const now = (): Date => new Date();
 
 const liveApp = async (): Promise<Served> => {
@@ -50,7 +57,7 @@ const liveApp = async (): Promise<Served> => {
   return {
     app: createApp({
       auth: { login, accounts, viewer: () => github.viewer(), publicUrl: PUBLIC_URL },
-      connections: async () => ok(connectionsOf(github, config.publicRepos)),
+      connections: async () => ok(connectionsOf(github, publicRepos)),
       versions: openPipelineVersions(new DatabaseSync(':memory:')),
       now,
       clientDir: '/nonexistent',
@@ -60,15 +67,21 @@ const liveApp = async (): Promise<Served> => {
 };
 
 describe('the configured public repos, read from the real GitHub API', () => {
+  it('starts on the three secrets alone, with three repos to read', () => {
+    // Every test below runs once for each of these repos, so none of them may pass by there being none.
+    expect(config).toMatchObject({ ok: true });
+    expect(publicRepos).toHaveLength(3);
+  });
+
   it('lists exactly the repos the connection is configured with', () =>
     withApi(liveApp(), async (api) => {
       const listed = await api.get(`/api/connections/${PUBLIC}/repos`, 200, RepoList);
       expect(listed.repos.map((repo) => slugText(repo).toLowerCase())).toEqual(
-        config.publicRepos.map((repo) => slugText(repo).toLowerCase()),
+        publicRepos.map((repo) => slugText(repo).toLowerCase()),
       );
     }));
 
-  it.each(config.publicRepos)(
+  it.each(publicRepos)(
     '$owner/$name: resolves its newest tag, reads the tree, opens main.nf and pins the commit',
     (repo) =>
       withApi(liveApp(), async (api) => {

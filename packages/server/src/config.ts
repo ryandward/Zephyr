@@ -3,7 +3,7 @@
  * gets its default, and the three that have none are the secrets no default could stand in for.
  */
 import { createSecretKey, type KeyObject } from 'node:crypto';
-import { RepoSlugText, type RepoSlug } from '@zephyr/shared';
+import { fail, ok, RepoSlugText, type RepoSlug, type Result } from '@zephyr/shared';
 import { z } from 'zod';
 
 /** The three public repos this slice is tested against. */
@@ -72,22 +72,30 @@ export type Config = {
 };
 
 /**
- * Reads the environment or stops the process. Nothing can run on a guess at a secret, so a variable
- * that is missing or malformed is thrown, by name, with the file that says what belongs in it.
+ * An environment the service cannot start with. Each problem names one variable that is missing or
+ * malformed and says what is wrong with it.
  */
-export const readConfig = (environment: unknown): Config => {
+export type UnusableEnvironment = {
+  readonly environment: 'unusable';
+  readonly problems: ReadonlyArray<string>;
+};
+
+/**
+ * Reads the environment. Nothing can run on a guess at a secret, so a variable that is missing or
+ * malformed is no configuration at all: the caller is told which, by name, and decides how to stop.
+ */
+export const readConfig = (environment: unknown): Result<Config, UnusableEnvironment> => {
   const parsed = Env.safeParse(environment);
   if (!parsed.success) {
-    const problems = parsed.error.issues.map(
-      (issue) => `${issue.path.map(String).join('.')}: ${issue.message}`,
-    );
-    throw new Error(
-      `Zephyr cannot start with this environment. ${problems.join('; ')}. See .env.example.`,
-      { cause: parsed.error },
-    );
+    return fail({
+      environment: 'unusable',
+      problems: parsed.error.issues.map(
+        (issue) => `${issue.path.map(String).join('.')}: ${issue.message}`,
+      ),
+    });
   }
   const env = parsed.data;
-  return {
+  return ok({
     host: env.HOST,
     port: env.PORT,
     publicUrl: env.ZEPHYR_PUBLIC_URL,
@@ -95,5 +103,5 @@ export const readConfig = (environment: unknown): Config => {
     publicRepos: env.ZEPHYR_PUBLIC_REPOS,
     tokenKey: env.ZEPHYR_TOKEN_KEY,
     githubApp: { clientId: env.GITHUB_APP_CLIENT_ID, clientSecret: env.GITHUB_APP_CLIENT_SECRET },
-  };
+  });
 };
