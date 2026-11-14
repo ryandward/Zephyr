@@ -116,11 +116,15 @@ const nonce = (): string => randomBytes(32).toString('base64url');
 const challengeOf = (verifier: string): string =>
   createHash('sha256').update(verifier).digest('base64url');
 
-/** What the login cookie carries from the first leg to the callback: the `state` and the PKCE verifier. */
+/** What `nonce` makes: 32 random bytes in base64url, an alphabet with no dot in it. */
+const Nonce = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+
+/** What the login cookie carries from the first leg to the callback: the `state` and the PKCE verifier, around one dot. */
 const PendingLogin = z
   .string()
-  .regex(/^[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/)
-  .transform((text) => ({ state: text.slice(0, 43), verifier: text.slice(44) }));
+  .transform((text) => text.split('.'))
+  .pipe(z.tuple([Nonce, Nonce]))
+  .transform(([state, verifier]) => ({ state, verifier }));
 
 /** GitHub comes back with a code beside the state it was given, or with the reason the person gave none. */
 const Callback = z.union([

@@ -48,15 +48,15 @@ const GitHubName = z
 export const RepoSlug = z.object({ owner: GitHubName, name: GitHubName });
 export type RepoSlug = z.infer<typeof RepoSlug>;
 
-/** Reads the `owner/name` spelling a person types, in configuration and in the GUI's address bar. */
+/**
+ * Reads the `owner/name` spelling a person types, in configuration and in the GUI's address bar.
+ * Neither name can hold a slash, so the text is exactly two names around one.
+ */
 export const RepoSlugText = z
   .string()
-  .regex(/^[^/]+\/[^/]+$/, 'expected owner/name')
-  .transform((text) => ({
-    owner: text.slice(0, text.indexOf('/')),
-    name: text.slice(text.indexOf('/') + 1),
-  }))
-  .pipe(RepoSlug);
+  .transform((text) => text.split('/'))
+  .pipe(z.tuple([GitHubName, GitHubName], 'expected owner/name'))
+  .transform(([owner, name]): RepoSlug => ({ owner, name }));
 
 export const slugText = (slug: RepoSlug): string => `${slug.owner}/${slug.name}`;
 

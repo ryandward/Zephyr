@@ -8,6 +8,7 @@ import {
   foldOption,
   none,
   RefName,
+  RefType,
   RepoSlugText,
   Sha,
   slugText,
@@ -44,81 +45,87 @@ export type Location =
   | { readonly view: 'version'; readonly versionId: VersionId; readonly open: Option<TreePath> }
   | { readonly view: 'nowhere' };
 
-/** The picker's option values: `branch:main`, `tag:v1.0.0`. Git allows no colon in a ref name, so the prefix cannot be mistaken for part of it. */
-const RefParam = z.union([
-  z
-    .string()
-    .startsWith('branch:')
-    .transform((text) => ({ type: 'branch' as const, name: text.slice('branch:'.length) })),
-  z
-    .string()
-    .startsWith('tag:')
-    .transform((text) => ({ type: 'tag' as const, name: text.slice('tag:'.length) })),
-]).pipe(z.object({ type: z.enum(['branch', 'tag']), name: RefName }));
+/**
+ * The picker's option values: `branch:main`, `tag:v1.0.0`. Git allows no colon in a ref name, so the
+ * text is exactly a type and a name around one.
+ */
+const RefParam = z
+  .string()
+  .transform((text) => text.split(':'))
+  .pipe(z.tuple([RefType, RefName]))
+  .transform(([type, name]): Ref => ({ type, name }));
 
 export const refParam = (ref: Ref): string => `${ref.type}:${ref.name}`;
 
 /**
  * `URLSearchParams.getAll` answers with every value of a name, so a parameter that is not in the URL
- * is an empty list and one that is there is a list of one. These three read that list.
+ * is an empty list and one that is there is a list of one. Each screen below says which it needs.
  */
-const given = <S extends z.ZodType>(value: S) => z.tuple([value]).transform(([only]) => only);
 const absent = z.tuple([]);
-const optional = <S extends z.ZodType>(value: S) =>
-  z.union([
-    z.tuple([value]).transform(([only]) => some(only)),
-    z.tuple([]).transform((): Option<never> => none),
-  ]);
+
+/** The file a browsing screen has open, which is the one parameter a screen can go without. */
+const OpenPath = z.union([
+  z.tuple([TreePath]).transform(([path]): Option<TreePath> => some(path)),
+  z.tuple([]).transform((): Option<TreePath> => none),
+]);
 
 /** Tried in order, most specific first. A query string that fits none of them is not a Zephyr screen. */
 const Query = z.union([
   z
-    .object({ version: given(VersionId), path: optional(TreePath) })
+    .object({ version: z.tuple([VersionId]), path: OpenPath })
     .transform(
-      (query): Location => ({ view: 'version', versionId: query.version, open: query.path }),
+      ({ version: [versionId], path: open }): Location => ({ view: 'version', versionId, open }),
     ),
   z
-    .object({ view: given(z.literal('saved')), version: absent })
+    .object({ view: z.tuple([z.literal('saved')]), version: absent })
     .transform((): Location => ({ view: 'saved' })),
   z
     .object({
-      connection: given(ConnectionId),
-      repo: given(RepoSlugText),
-      ref: given(RefParam),
-      sha: given(Sha),
-      path: optional(TreePath),
+      connection: z.tuple([ConnectionId]),
+      repo: z.tuple([RepoSlugText]),
+      ref: z.tuple([RefParam]),
+      sha: z.tuple([Sha]),
+      path: OpenPath,
     })
     .transform(
-      (query): Location => ({
-        view: 'commit',
-        connectionId: query.connection,
-        repo: query.repo,
-        ref: query.ref,
-        sha: query.sha,
-        open: query.path,
+      ({
+        connection: [connectionId],
+        repo: [repo],
+        ref: [ref],
+        sha: [sha],
+        path: open,
+      }): Location => ({ view: 'commit', connectionId, repo, ref, sha, open }),
+    ),
+  z
+    .object({
+      connection: z.tuple([ConnectionId]),
+      repo: z.tuple([RepoSlugText]),
+      ref: z.tuple([RefParam]),
+      sha: absent,
+      path: OpenPath,
+    })
+    .transform(
+      ({ connection: [connectionId], repo: [repo], ref: [ref], path: open }): Location => ({
+        view: 'ref',
+        connectionId,
+        repo,
+        ref,
+        open,
       }),
     ),
   z
     .object({
-      connection: given(ConnectionId),
-      repo: given(RepoSlugText),
-      ref: given(RefParam),
+      connection: z.tuple([ConnectionId]),
+      repo: z.tuple([RepoSlugText]),
+      ref: absent,
       sha: absent,
-      path: optional(TreePath),
     })
     .transform(
-      (query): Location => ({
-        view: 'ref',
-        connectionId: query.connection,
-        repo: query.repo,
-        ref: query.ref,
-        open: query.path,
+      ({ connection: [connectionId], repo: [repo] }): Location => ({
+        view: 'repo',
+        connectionId,
+        repo,
       }),
-    ),
-  z
-    .object({ connection: given(ConnectionId), repo: given(RepoSlugText), ref: absent, sha: absent })
-    .transform(
-      (query): Location => ({ view: 'repo', connectionId: query.connection, repo: query.repo }),
     ),
   z
     .object({ connection: absent, repo: absent, version: absent, view: absent })
