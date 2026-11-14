@@ -185,21 +185,30 @@ export const githubRnaseqFiles: ReadonlyArray<Recorded> = [
   },
 ];
 
+const replayed = (recorded: Recorded): Response => {
+  const headers = new Headers();
+  headers.set('content-type', recorded.contentType);
+  return new Response(recorded.body, { status: recorded.status, headers });
+};
+
+/** What this GitHub says to an address it has no recording of: a status the service has no meaning for. */
+const unrecorded = (url: string): Response =>
+  new Response(`no fixture records ${url}`, { status: 501 });
+
 /**
- * Replays the recordings. A URL with no recording is a request the test did not expect the service to
- * make, so it throws, and the API turns that into a 500 no assertion in these tests accepts.
+ * Replays the recordings. This GitHub answers every address: with the recording of it when there is
+ * one, the first when there are several, and with a 501 that names the address when there is none.
+ * An address with no recording is a request the test did not expect the service to make. The service
+ * has no answer for a 501, so it puts the address in its log and the API answers a 500 no assertion
+ * in these tests accepts.
  */
 export const replay =
   (recordings: ReadonlyArray<Recorded>): Fetch =>
-  async (url) => {
-    const hit = must(
-      recordings.find((candidate) => candidate.url === url),
-      `the service asked GitHub for ${url}, which no fixture records`,
+  async (url) =>
+    recordings.reduceRight(
+      (reply, recorded) => (recorded.url === url ? replayed(recorded) : reply),
+      unrecorded(url),
     );
-    const headers = new Headers();
-    headers.set('content-type', hit.contentType);
-    return new Response(hit.body, { status: hit.status, headers });
-  };
 
 /** A GitHub that is never supposed to be asked. Any call fails the request with a 500. */
 export const untouchable: Fetch = (url) => Promise.reject(new Error(`GitHub was asked for ${url}`));
