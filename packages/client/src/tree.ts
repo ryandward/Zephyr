@@ -1,71 +1,90 @@
 /**
- * Turns the API's flat, path-sorted tree listing into nested lists. A directory is a `<details>`,
- * closed unless the open file sits inside it, and a file is a link.
+ * Turns the API's flat tree listing into nested lists. A directory is a `<details>`, closed unless
+ * the open file sits inside it, and a file is a link. Each level is made by grouping the paths under
+ * one directory by their first name, so a directory's list is built together with everything that
+ * goes into it, and nothing depends on the order the listing came in.
  */
-import { foldOption, must, TreePath, type Option, type TreeEntry } from '@zephyr/shared';
+import { foldOption, type Option, type TreeEntry, type TreePath } from '@zephyr/shared';
 import { el, link } from './dom.js';
 
-const baseName = (path: TreePath): string => path.slice(path.lastIndexOf('/') + 1);
+/** An entry beside its path under the directory being listed. At the top that is its whole path. */
+type Under = { readonly entry: TreeEntry; readonly within: string };
+
+/** The first name of a path: `conf/test.config` is under `conf`, and `main.nf` is `main.nf` itself. */
+const firstName = (within: string): string =>
+  within.replace(/^(?<first>[^/]+)(?:\/.*)?$/s, '$<first>');
+
+/** A path with its first name taken off: `conf/test.config` is `test.config` under `conf`. */
+const pastFirstName = (within: string): string =>
+  within.replace(/^[^/]+\/(?<rest>.*)$/s, '$<rest>');
 
 export const fileTree = (
   entries: ReadonlyArray<TreeEntry>,
   open: Option<TreePath>,
   linkTo: (path: TreePath) => string,
 ): HTMLElement => {
-  const root = el('ul', [['class', 'tree']], []);
-  const lists = new Map<TreePath, HTMLElement>();
-
   const isOpen = (path: TreePath): boolean =>
     foldOption(
       open,
       () => false,
       (opened) => opened === path,
     );
-  const holdsOpen = (directory: TreePath): boolean =>
+  /** `directory` is a directory's whole path with the slash that ends it. */
+  const holdsOpen = (directory: string): boolean =>
     foldOption(
       open,
       () => false,
-      (opened) => opened.startsWith(`${directory}/`),
+      (opened) => opened.startsWith(directory),
     );
 
-  /** Git lists a directory before anything inside it, so the parent's list always exists by now. */
-  const listOf = (path: TreePath): HTMLElement => {
-    const slash = path.lastIndexOf('/');
-    return slash === -1
-      ? root
-      : must(
-          lists.get(TreePath.parse(path.slice(0, slash))),
-          `the tree lists ${path} before its directory`,
-        );
+  const directory = (name: string, path: string, inside: ReadonlyArray<Node>): HTMLElement => {
+    const state: ReadonlyArray<readonly [string, string]> = holdsOpen(path) ? [['open', '']] : [];
+    return el(
+      'li',
+      [],
+      [el('details', state, [el('summary', [], [`${name}/`]), el('ul', [], inside)])],
+    );
   };
 
-  entries.forEach((entry) => {
-    const name = baseName(entry.path);
+  /** An entry with nothing listed under it. For a directory that means the listing shows it empty. */
+  const leaf = (name: string, path: string, entry: TreeEntry): HTMLElement => {
     switch (entry.type) {
-      case 'directory': {
-        const list = el('ul', [], []);
-        lists.set(entry.path, list);
-        const state: ReadonlyArray<readonly [string, string]> = holdsOpen(entry.path)
-          ? [['open', '']]
-          : [];
-        listOf(entry.path).append(
-          el('li', [], [el('details', state, [el('summary', [], [`${name}/`]), list])]),
-        );
-        return;
-      }
+      case 'directory':
+        return directory(name, path, []);
       case 'file': {
         const anchor = link(linkTo(entry.path), [name]);
         if (isOpen(entry.path)) anchor.setAttribute('aria-current', 'page');
-        listOf(entry.path).append(el('li', [], [anchor]));
-        return;
+        return el('li', [], [anchor]);
       }
       case 'symlink':
-        listOf(entry.path).append(el('li', [], [`${name} (symlink)`]));
-        return;
+        return el('li', [], [`${name} (symlink)`]);
       case 'submodule':
-        listOf(entry.path).append(el('li', [], [`${name} (submodule)`]));
-        return;
+        return el('li', [], [`${name} (submodule)`]);
     }
-  });
-  return root;
+  };
+
+  /**
+   * The items of one directory, whose whole path with its closing slash is `above`. A name with
+   * paths under it is a directory, and those paths are its own level. A name with none is whatever
+   * its entry says it is.
+   */
+  const level = (under: ReadonlyArray<Under>, above: string): ReadonlyArray<Node> =>
+    Array.from(Map.groupBy(under, (item) => firstName(item.within))).flatMap(([name, named]) => {
+      const path = `${above}${name}/`;
+      const inside = named
+        .filter((item) => item.within !== name)
+        .map((item) => ({ entry: item.entry, within: pastFirstName(item.within) }));
+      return inside.length > 0
+        ? [directory(name, path, level(inside, path))]
+        : named.map((item) => leaf(name, path, item.entry));
+    });
+
+  return el(
+    'ul',
+    [['class', 'tree']],
+    level(
+      entries.map((entry) => ({ entry, within: entry.path })),
+      '',
+    ),
+  );
 };
