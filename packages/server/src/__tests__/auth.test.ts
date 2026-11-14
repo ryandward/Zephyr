@@ -8,7 +8,6 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   Account,
   ErrorBody,
-  must,
   PipelineVersionList,
   RefListing,
   RepoList,
@@ -18,6 +17,7 @@ import {
 } from '@zephyr/shared';
 import type { Express } from 'express';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import type { Fetch } from '../github/client.js';
 import { Tokens } from '../github/tokens.js';
 import type { Accounts } from '../store/accounts.js';
@@ -89,14 +89,23 @@ const githubWith = (tokenEndpoint: () => Response): Fetch => {
 
 const issuing = githubWith(() => Response.json(ISSUED));
 
-const formOf = (call: Call): URLSearchParams => {
-  switch (call.init.method) {
-    case 'POST':
-      return new URLSearchParams(call.init.body);
-    case 'GET':
-      throw new Error(`${call.url} was a GET, which sends no form`);
-  }
-};
+/** A request that posted a form, which is how the token endpoint is asked. A GET does not fit. */
+const Posted = z.object({ init: z.object({ method: z.literal('POST'), body: z.string() }) });
+
+/** The form a request posted, as the names it sent and their values. */
+const formOf = (call: Call): unknown =>
+  Object.fromEntries(new URLSearchParams(Posted.parse(call).init.body));
+
+/** What the service posts to redeem a code. A form with any other field, or without one of these, does not fit. */
+const CodeExchange = z.strictObject({
+  code: z.string(),
+  code_verifier: z.string(),
+  redirect_uri: z.string(),
+  client_id: z.string(),
+  client_secret: z.string(),
+});
+
+const toTokenEndpoint = (call: Call): boolean => call.url === TOKEN_ENDPOINT;
 
 const service = (
   fetch: Fetch,
@@ -117,83 +126,118 @@ const service = (
   };
 };
 
-/** The `Set-Cookie` line a reply sets for one cookie, attributes and all. */
-const setCookie = (reply: Response, name: string): string =>
-  must(
-    reply.headers.getSetCookie().find((line) => line.startsWith(`${name}=`)),
-    `the reply sets no ${name} cookie`,
-  );
+/**
+ * The `Set-Cookie` lines a reply sets for one cookie, attributes and all. A reply sets a cookie once
+ * or not at all, so a test says which by comparing the whole list.
+ */
+const setCookies = (reply: Response, name: string): ReadonlyArray<string> =>
+  reply.headers.getSetCookie().filter((line) => line.startsWith(`${name}=`));
+
+/** Everything of a `Set-Cookie` line after its `name=value`: the attributes, which a browser keeps to itself. */
+const ATTRIBUTES = /;.*$/s;
 
 /** What a browser sends back for the `Set-Cookie` lines it was given: each one's `name=value`. */
 const carrying = (lines: ReadonlyArray<string>): Headers => {
   const headers = new Headers();
-  lines.forEach((line) => headers.set('cookie', line.slice(0, line.indexOf(';'))));
+  lines.forEach((line) => headers.set('cookie', line.replace(ATTRIBUTES, '')));
   return headers;
 };
 
-/** Follows the sign-in link the way a browser does, and returns where GitHub is asked and the cookie that was set. */
+/** Where a redirect sends the browser. A reply that redirects nowhere does not fit. */
+const Redirect = z.object({ location: z.string() });
+
+/** What the address of GitHub's authorize page carries: everything GitHub is told about one login. */
+const Authorize = z.object({
+  client_id: z.string(),
+  redirect_uri: z.string(),
+  state: z.string(),
+  code_challenge: z.string(),
+  code_challenge_method: z.string(),
+});
+
+/**
+ * Follows the sign-in link the way a browser does, and returns the page GitHub is asked for, what
+ * that page is asked, and the login cookie that was set.
+ */
 const startLogin = async (
   base: string,
-): Promise<{ readonly github: URL; readonly loginCookie: string }> => {
+): Promise<{
+  readonly page: string;
+  readonly asked: z.infer<typeof Authorize>;
+  readonly loginCookie: ReadonlyArray<string>;
+}> => {
   const reply = await fetch(`${base}/auth/github`, { redirect: 'manual' });
   expect(reply.status).toBe(302);
+  const github = new URL(Redirect.parse(Object.fromEntries(reply.headers)).location);
   return {
-    github: new URL(must(reply.headers.get('location'), 'the sign-in link redirects')),
-    loginCookie: setCookie(reply, 'zephyr_login'),
+    page: `${github.origin}${github.pathname}`,
+    asked: Authorize.parse(Object.fromEntries(github.searchParams)),
+    loginCookie: setCookies(reply, 'zephyr_login'),
   };
 };
 
 const comeBack = (base: string, query: string, cookies: ReadonlyArray<string>): Promise<Response> =>
   fetch(`${base}/auth/github/callback?${query}`, { redirect: 'manual', headers: carrying(cookies) });
 
-const param = (url: URL, name: string): string =>
-  must(url.searchParams.get(name), `the address has no ${name}`);
-
 describe('signing in through GitHub', () => {
   it('takes a person from the sign-in link to a session, and never shows the browser a token', async () => {
     const spy = spying(issuing);
     const { app } = service(spy.fetch, new DatabaseSync(':memory:'));
     await withServer(app, async (base) => {
-      const { github: asked, loginCookie } = await startLogin(base);
-      expect(`${asked.origin}${asked.pathname}`).toBe('https://github.com/login/oauth/authorize');
-      expect(param(asked, 'client_id')).toBe(CLIENT_ID);
-      expect(param(asked, 'redirect_uri')).toBe(REDIRECT_URI);
-      expect(param(asked, 'code_challenge_method')).toBe('S256');
-      expect(loginCookie).toContain('HttpOnly');
-      expect(loginCookie).toContain('SameSite=Lax');
+      const { page, asked, loginCookie } = await startLogin(base);
+      expect(page).toBe('https://github.com/login/oauth/authorize');
+      expect(asked).toMatchObject({
+        client_id: CLIENT_ID,
+        redirect_uri: REDIRECT_URI,
+        code_challenge_method: 'S256',
+      });
+      expect(loginCookie).toEqual([expect.stringContaining('HttpOnly')]);
+      expect(loginCookie).toEqual([expect.stringContaining('SameSite=Lax')]);
 
       // GitHub sends the person back with a code and the state it was given.
-      const back = await comeBack(base, `code=the-code&state=${param(asked, 'state')}`, [loginCookie]);
+      const back = await comeBack(base, `code=the-code&state=${asked.state}`, loginCookie);
       expect(back.status).toBe(303);
-      expect(back.headers.get('location')).toBe('/');
-      const session = setCookie(back, 'zephyr_session');
-      expect(session).toContain('HttpOnly');
-      expect(session).toContain('SameSite=Lax');
+      expect(Object.fromEntries(back.headers)).toMatchObject({ location: '/' });
+      const session = setCookies(back, 'zephyr_session');
+      expect(session).toEqual([expect.stringContaining('HttpOnly')]);
+      expect(session).toEqual([expect.stringContaining('SameSite=Lax')]);
 
-      // The service redeemed the code itself, with its secret and with the verifier whose SHA-256 is
-      // the challenge GitHub was shown: only the browser that started this login could finish it.
-      const exchange = must(spy.calls()[0], 'the service asked GitHub for tokens');
-      expect(exchange.url).toBe(TOKEN_ENDPOINT);
-      const form = formOf(exchange);
-      expect(form.get('code')).toBe('the-code');
-      expect(form.get('client_id')).toBe(CLIENT_ID);
-      expect(form.get('client_secret')).toBe(CLIENT_SECRET);
-      expect(form.get('redirect_uri')).toBe(REDIRECT_URI);
-      const verifier = must(form.get('code_verifier'), 'the exchange sends a verifier');
-      expect(createHash('sha256').update(verifier).digest('base64url')).toBe(
-        param(asked, 'code_challenge'),
-      );
+      // The service asked GitHub two things, in this order: for tokens, then whose they are.
+      expect(spy.calls().map((call) => call.url)).toEqual([TOKEN_ENDPOINT, VIEWER]);
 
-      // It asked GitHub whose token that is, with the token, and the session is that person's.
-      const whose = must(spy.calls()[1], 'the service asked GitHub who signed in');
-      expect(whose.url).toBe(VIEWER);
-      expect(authorizationOf(whose)).toBe('Bearer ghu_issued');
-      const me = await fetch(`${base}/api/session`, { headers: carrying([session]) });
+      // It redeemed the code itself, with its secret and with the verifier whose SHA-256 is the
+      // challenge GitHub was shown: only the browser that started this login could finish it.
+      const exchanges = spy
+        .calls()
+        .filter(toTokenEndpoint)
+        .map((call) => CodeExchange.parse(formOf(call)));
+      expect(exchanges).toMatchObject([
+        {
+          code: 'the-code',
+          client_id: CLIENT_ID,
+          client_secret: CLIENT_SECRET,
+          redirect_uri: REDIRECT_URI,
+        },
+      ]);
+      expect(
+        exchanges.map((form) =>
+          createHash('sha256').update(form.code_verifier).digest('base64url'),
+        ),
+      ).toEqual([asked.code_challenge]);
+
+      // It asked whose token that is with the token itself, and the session is that person's.
+      expect(
+        spy
+          .calls()
+          .filter((call) => call.url === VIEWER)
+          .map(authorizationOf),
+      ).toEqual(['Bearer ghu_issued']);
+      const me = await fetch(`${base}/api/session`, { headers: carrying(session) });
       expect(Account.parse(await me.json())).toEqual({ login: 'octocat' });
 
       // Nothing the browser was sent holds either token: the cookie is an id the service made up.
-      expect(session).not.toContain('ghu_issued');
-      expect(session).not.toContain('ghr_issued');
+      expect(session).toEqual([expect.not.stringContaining('ghu_issued')]);
+      expect(session).toEqual([expect.not.stringContaining('ghr_issued')]);
     });
   });
 
@@ -204,11 +248,13 @@ describe('signing in through GitHub', () => {
       // The victim's browser started a login. An attacker's link then lands in it, carrying a code
       // the attacker got for their own account and a state the browser never saw.
       const { loginCookie } = await startLogin(base);
-      const forged = await comeBack(base, `code=attackers-code&state=${'a'.repeat(43)}`, [
+      const forged = await comeBack(
+        base,
+        `code=attackers-code&state=${'a'.repeat(43)}`,
         loginCookie,
-      ]);
+      );
       expect(forged.status).toBe(400);
-      expect(forged.headers.getSetCookie().filter((line) => line.startsWith('zephyr_session='))).toEqual([]);
+      expect(setCookies(forged, 'zephyr_session')).toEqual([]);
       // The code never reached GitHub, so nobody's account was attached to this browser.
       expect(spy.calls()).toEqual([]);
     });
@@ -218,31 +264,29 @@ describe('signing in through GitHub', () => {
     const spy = spying(issuing);
     const { app } = service(spy.fetch, new DatabaseSync(':memory:'));
     await withServer(app, async (base) => {
-      const { github: asked, loginCookie } = await startLogin(base);
-      const query = `code=the-code&state=${param(asked, 'state')}`;
+      const { asked, loginCookie } = await startLogin(base);
+      const query = `code=the-code&state=${asked.state}`;
 
       // The same address opened in a browser that holds no login cookie.
       expect((await comeBack(base, query, [])).status).toBe(400);
       expect(spy.calls()).toEqual([]);
 
       // The first callback spends the login: its reply expires the login cookie it was sent.
-      const back = await comeBack(base, query, [loginCookie]);
+      const back = await comeBack(base, query, loginCookie);
       expect(back.status).toBe(303);
-      expect(setCookie(back, 'zephyr_login')).toContain('Expires=Thu, 01 Jan 1970');
+      expect(setCookies(back, 'zephyr_login')).toEqual([
+        expect.stringContaining('Expires=Thu, 01 Jan 1970'),
+      ]);
     });
   });
 
   it('sends a person who said no at GitHub back to the start, signed out', async () => {
     const { app } = service(untouchable, new DatabaseSync(':memory:'));
     await withServer(app, async (base) => {
-      const { github: asked, loginCookie } = await startLogin(base);
-      const back = await comeBack(
-        base,
-        `error=access_denied&state=${param(asked, 'state')}`,
-        [loginCookie],
-      );
+      const { asked, loginCookie } = await startLogin(base);
+      const back = await comeBack(base, `error=access_denied&state=${asked.state}`, loginCookie);
       expect(back.status).toBe(303);
-      expect(back.headers.getSetCookie().filter((line) => line.startsWith('zephyr_session='))).toEqual([]);
+      expect(setCookies(back, 'zephyr_session')).toEqual([]);
     });
   });
 
@@ -253,10 +297,8 @@ describe('signing in through GitHub', () => {
         new DatabaseSync(':memory:'),
       );
       return withServer(app, async (base) => {
-        const { github: asked, loginCookie } = await startLogin(base);
-        const back = await comeBack(base, `code=the-code&state=${param(asked, 'state')}`, [
-          loginCookie,
-        ]);
+        const { asked, loginCookie } = await startLogin(base);
+        const back = await comeBack(base, `code=the-code&state=${asked.state}`, loginCookie);
         return back.status;
       });
     };
@@ -317,11 +359,14 @@ describe('a session', () => {
     });
 
     await withServer(app, async (base) => {
+      const [name, value] = cookie;
       const headers = new Headers();
-      headers.set(cookie[0], cookie[1]);
+      headers.set(name, value);
       const out = await fetch(`${base}/auth/logout`, { method: 'POST', redirect: 'manual', headers });
       expect(out.status).toBe(303);
-      expect(setCookie(out, 'zephyr_session')).toContain('Expires=Thu, 01 Jan 1970');
+      expect(setCookies(out, 'zephyr_session')).toEqual([
+        expect.stringContaining('Expires=Thu, 01 Jan 1970'),
+      ]);
     });
 
     // The browser may still hold the cookie; the service no longer honours it.
@@ -419,15 +464,19 @@ describe('reading GitHub as the signed-in person', () => {
       await api.get(`${REPO}/refs`, 200, RefListing);
     });
 
-    const exchange = must(spy.calls()[0], 'the service asked GitHub for tokens first');
-    expect(exchange.url).toBe(TOKEN_ENDPOINT);
-    expect(formOf(exchange).get('grant_type')).toBe('refresh_token');
-    expect(formOf(exchange).get('refresh_token')).toBe('ghr_still_good');
-    expect(formOf(exchange).get('client_secret')).toBe(CLIENT_SECRET);
+    // The service asked GitHub for tokens first, and only then for the repo, its branches and its tags.
+    expect(spy.calls().map(toTokenEndpoint)).toEqual([true, false, false, false]);
+    expect(spy.calls().filter(toTokenEndpoint).map(formOf)).toEqual([
+      {
+        grant_type: 'refresh_token',
+        refresh_token: 'ghr_still_good',
+        client_id: CLIENT_ID,
+        client_secret: CLIENT_SECRET,
+      },
+    ]);
 
-    // The repo, its branches and its tags were then read with the token that exchange issued.
-    const reads = spy.calls().slice(1);
-    expect(reads).toHaveLength(3);
+    // Those three were read with the token that exchange issued.
+    const reads = spy.calls().filter((call) => !toTokenEndpoint(call));
     expect(reads.map(authorizationOf)).toEqual(reads.map(() => 'Bearer ghu_issued'));
   });
 });
