@@ -11,7 +11,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { fail, ok, orFail, OwnerId, type ApiError, type Result } from '@zephyr/shared';
 import { z } from 'zod';
-import type { Refused } from '../github/login.js';
+import type { UnexpectedReply } from '../failure.js';
+import type { NoGrant } from '../github/login.js';
 import { AccessToken, RefreshToken, type Tokens } from '../github/tokens.js';
 import { Principal } from '../principal.js';
 import type { Sealer } from '../seal.js';
@@ -59,6 +60,12 @@ export type SessionId = z.infer<typeof SessionId>;
 type Unauthenticated = Extract<ApiError, { reason: 'unauthenticated' }>;
 const UNAUTHENTICATED: Unauthenticated = { reason: 'unauthenticated' };
 
+/**
+ * Why an owner has no token to read GitHub with. They are signed in nowhere, or GitHub gave no
+ * verdict on the refresh token they hold, which leaves them signed in and this one request unanswered.
+ */
+type NoToken = Unauthenticated | UnexpectedReply;
+
 const Credentials = z
   .object({
     owner_id: OwnerId,
@@ -100,7 +107,7 @@ const SessionByHash = z.union([
 export type AccountsDeps = {
   readonly sealer: Sealer;
   /** Trades a refresh token for the next pair at GitHub, which retires the old pair as it answers. */
-  readonly refresh: (refreshToken: RefreshToken) => Promise<Result<Tokens, Refused>>;
+  readonly refresh: (refreshToken: RefreshToken) => Promise<Result<Tokens, NoGrant>>;
   readonly now: () => Date;
 };
 
@@ -114,7 +121,7 @@ export type Accounts = {
    * expiry is refreshed first, once in this process however many requests ask while that refresh is
    * under way.
    */
-  readonly accessToken: (ownerId: OwnerId) => Promise<Result<AccessToken, Unauthenticated>>;
+  readonly accessToken: (ownerId: OwnerId) => Promise<Result<AccessToken, NoToken>>;
   /** Ends one browser's session, and forgets the owner's tokens when it was their last one. */
   readonly signOut: (sessionId: SessionId) => Promise<void>;
 };
@@ -181,13 +188,13 @@ export const openAccounts = (db: DatabaseSync, deps: AccountsDeps): Accounts => 
    * token the moment it is used, so a second exchange of the same token would be refused: a request
    * that finds a lookup running waits for it instead of starting its own.
    */
-  const refreshing = new Map<OwnerId, Promise<Result<AccessToken, Unauthenticated>>>();
+  const refreshing = new Map<OwnerId, Promise<Result<AccessToken, NoToken>>>();
 
   /**
    * A token for the owner's credentials as the table holds them right now: the stored one while it is
    * fresh, and otherwise whatever refreshing that row comes to.
    */
-  const current = (ownerId: OwnerId): Promise<Result<AccessToken, Unauthenticated>> => {
+  const current = (ownerId: OwnerId): Promise<Result<AccessToken, NoToken>> => {
     const held = CredentialsByOwner.parse(credentialsByOwner.all(ownerId));
     if (!held.ok) return Promise.resolve(held);
     const now = deps.now().getTime();
@@ -210,16 +217,24 @@ export const openAccounts = (db: DatabaseSync, deps: AccountsDeps): Accounts => 
    * reply never arrived): the row goes, and every session of the owner goes with it. A row that is no
    * longer the one that was read is left exactly as it is. Either way the answer is then read from
    * the table as it stands, so the caller gets the owner's present credentials or learns there are none.
+   *
+   * An answer GitHub was not expected to give is no verdict on the grant, so nothing is forgotten on
+   * the strength of it: the row stays, and the caller learns that this request has no token.
    */
-  const refresh = async (held: Credentials): Promise<Result<AccessToken, Unauthenticated>> => {
+  const refresh = async (held: Credentials): Promise<Result<AccessToken, NoToken>> => {
     const next = await deps.refresh(
       RefreshToken.parse(
         deps.sealer.open(refreshContext(held.ownerId), held.sealedRefreshToken),
       ),
     );
     if (!next.ok) {
-      forgetCredentials.run(held.ownerId, held.sealedRefreshToken);
-      return current(held.ownerId);
+      switch (next.error.grant) {
+        case 'refused':
+          forgetCredentials.run(held.ownerId, held.sealedRefreshToken);
+          return current(held.ownerId);
+        case 'unexpected':
+          return fail({ reason: 'unexpected_reply', detail: next.error.detail });
+      }
     }
     const stored = rotateCredentials.run(
       deps.sealer.seal(accessContext(held.ownerId), next.value.accessToken),

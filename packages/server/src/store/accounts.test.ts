@@ -9,7 +9,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import { fail, ok, type Result } from '@zephyr/shared';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import type { Refused } from '../github/login.js';
+import type { NoGrant, Refused } from '../github/login.js';
 import { Tokens, type RefreshToken } from '../github/tokens.js';
 import { Principal } from '../principal.js';
 import { sealerOf } from '../seal.js';
@@ -38,7 +38,7 @@ const BOB_FIRST = tokens('bob_first', SIGNED_IN_AT);
 const SEALER = sealerOf(createSecretKey(Buffer.alloc(32, 7)));
 const UNAUTHENTICATED = fail({ reason: 'unauthenticated' });
 
-type Refresh = (refreshToken: RefreshToken) => Promise<Result<Tokens, Refused>>;
+type Refresh = (refreshToken: RefreshToken) => Promise<Result<Tokens, NoGrant>>;
 
 /** For a test in which no token is due: asking GitHub for a new pair fails the test. */
 const neverAsked: Refresh = (refreshToken) =>
@@ -225,6 +225,31 @@ describe('the credential store', () => {
     expect(await later.principal(bob)).toEqual(ok(BOB));
     expect(await later.accessToken(BOB.ownerId)).toEqual(ok('ghu_bob_second'));
     expect(credentialRows(db)).toBe(1);
+  });
+
+  it('forgets nothing when GitHub gives no verdict on the refresh token', async () => {
+    const db = new DatabaseSync(':memory:');
+    const session = await accountsAt(db, SIGNED_IN_AT, neverAsked).signIn(ALICE, ALICE_FIRST);
+
+    // GitHub is failing when Alice's access token runs out. The exchange gets a 502, which says
+    // nothing about her grant, where a refusal would have said it is gone.
+    const failing = accountsAt(db, EXPIRED_AT, async () =>
+      fail({ grant: 'unexpected', detail: 'GitHub answered 502 to the token exchange' } as const),
+    );
+    expect(await failing.accessToken(ALICE.ownerId)).toEqual(
+      fail({ reason: 'unexpected_reply', detail: 'GitHub answered 502 to the token exchange' }),
+    );
+
+    // She is still signed in, and the refresh token she holds was not thrown away: once GitHub
+    // answers again, that same token is the one exchanged.
+    expect(await failing.principal(session)).toEqual(ok(ALICE));
+    const asked: RefreshToken[] = [];
+    const recovered = accountsAt(db, EXPIRED_AT, async (refreshToken) => {
+      asked.push(refreshToken);
+      return ok(ALICE_SECOND);
+    });
+    expect(await recovered.accessToken(ALICE.ownerId)).toEqual(ok('ghu_alice_second'));
+    expect(asked).toEqual(['ghr_alice_first']);
   });
 
   it("keeps an owner's tokens until their last browser signs out, and no longer", async () => {

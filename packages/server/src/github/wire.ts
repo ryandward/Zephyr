@@ -130,7 +130,26 @@ export const WireGrant = z.union([
 ]);
 
 /** A header that counts whole seconds: `x-ratelimit-reset` as an epoch second, `retry-after` as a wait. */
-export const WireSeconds = z
+const WireSeconds = z
   .string()
   .regex(/^\d{1,12}$/)
   .transform(Number);
+
+/**
+ * The headers of a 403 or a 429, read for what they say about a rate limit. The primary limit sends
+ * `x-ratelimit-remaining: 0` beside the second its window resets, and a secondary limit sends
+ * `retry-after`. GitHub leaves each header off a reply it does not apply to, so a refusal with
+ * neither is not a rate limit.
+ */
+export const WireRateLimit = z.union([
+  z
+    .object({ 'x-ratelimit-remaining': z.literal('0'), 'x-ratelimit-reset': WireSeconds })
+    .transform((headers) => ({
+      limit: 'primary' as const,
+      resetsAtSecond: headers['x-ratelimit-reset'],
+    })),
+  z
+    .object({ 'retry-after': WireSeconds })
+    .transform((headers) => ({ limit: 'secondary' as const, waitSeconds: headers['retry-after'] })),
+  z.object({}).transform(() => ({ limit: 'none' as const })),
+]);

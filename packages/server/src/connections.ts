@@ -9,7 +9,6 @@ import {
   ConnectionId,
   fail,
   ok,
-  type ApiError,
   type ConnectionSummary,
   type FileView,
   type OwnerId,
@@ -22,22 +21,23 @@ import {
   type Tree,
   type TreePath,
 } from '@zephyr/shared';
+import type { Failure } from './failure.js';
 import type { GitHub } from './github/client.js';
 import type { AccessToken } from './github/tokens.js';
 import type { Principal } from './principal.js';
 
 /** Everything the service reads from one repo. A caller gets one only for a repo its connection can see. */
 export type RepoReader = {
-  readonly refs: () => Promise<Result<RefListing, ApiError>>;
-  readonly resolve: (ref: Ref) => Promise<Result<Sha, ApiError>>;
-  readonly tree: (sha: Sha) => Promise<Result<Tree, ApiError>>;
-  readonly file: (sha: Sha, path: TreePath) => Promise<Result<FileView, ApiError>>;
+  readonly refs: () => Promise<Result<RefListing, Failure>>;
+  readonly resolve: (ref: Ref) => Promise<Result<Sha, Failure>>;
+  readonly tree: (sha: Sha) => Promise<Result<Tree, Failure>>;
+  readonly file: (sha: Sha, path: TreePath) => Promise<Result<FileView, Failure>>;
 };
 
 export type Connection = {
   readonly summary: ConnectionSummary;
-  readonly repos: () => Promise<Result<RepoList, ApiError>>;
-  readonly repo: (slug: RepoSlug) => Result<RepoReader, ApiError>;
+  readonly repos: () => Promise<Result<RepoList, Failure>>;
+  readonly repo: (slug: RepoSlug) => Result<RepoReader, Failure>;
 };
 
 const reader = (github: GitHub, slug: RepoSlug): RepoReader => ({
@@ -118,7 +118,7 @@ export const connectionsOf = (
 
 export type Reach = {
   /** The owner's access token, refreshed first when it is due. It fails when their grant is gone. */
-  readonly accessToken: (ownerId: OwnerId) => Promise<Result<AccessToken, ApiError>>;
+  readonly accessToken: (ownerId: OwnerId) => Promise<Result<AccessToken, Failure>>;
   /** A GitHub client that reads as whoever the token belongs to. */
   readonly githubAs: (accessToken: AccessToken) => GitHub;
   readonly publicRepos: ReadonlyArray<RepoSlug>;
@@ -131,7 +131,7 @@ export type Reach = {
  */
 export const connectionsFor =
   (reach: Reach) =>
-  async (principal: Principal): Promise<Result<ReadonlyArray<Connection>, ApiError>> => {
+  async (principal: Principal): Promise<Result<ReadonlyArray<Connection>, Failure>> => {
     const accessToken = await reach.accessToken(principal.ownerId);
     return accessToken.ok
       ? ok(connectionsOf(reach.githubAs(accessToken.value), reach.publicRepos))

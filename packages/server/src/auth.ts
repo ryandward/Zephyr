@@ -9,6 +9,7 @@ import { fail, ok, type ApiError, type Result } from '@zephyr/shared';
 import express, { type CookieOptions, type Request, type Response, type Router } from 'express';
 import { z } from 'zod';
 import type { PublicUrl } from './config.js';
+import type { ViewerFailure } from './github/client.js';
 import type { GitHubLogin } from './github/login.js';
 import type { AccessToken } from './github/tokens.js';
 import type { Principal } from './principal.js';
@@ -18,7 +19,7 @@ export type AuthDeps = {
   readonly login: GitHubLogin;
   readonly accounts: Accounts;
   /** Asks GitHub who a freshly issued token belongs to. */
-  readonly viewer: (accessToken: AccessToken) => Promise<Result<Principal, ApiError>>;
+  readonly viewer: (accessToken: AccessToken) => Promise<Result<Principal, ViewerFailure>>;
   readonly publicUrl: PublicUrl;
 };
 
@@ -142,12 +143,19 @@ const sameText = (a: string, b: string): boolean => {
 /**
  * The ways a callback ends without a session. `stale` covers every case where this browser holds no
  * login the callback matches: none was started here, it lapsed, the state differs, or GitHub no
- * longer honours the code. Each has the same answer, starting again.
+ * longer honours the code. Each has the same answer, starting again. `unconfirmed` is GitHub
+ * granting access and then not saying whose it is, for a reason the person can wait out. `failed` is
+ * GitHub answering in a way the service did not expect, which is the operator's to read: `detail`
+ * goes to the log and the person is told only that the sign-in failed.
  */
 type LoginFailure =
   | { readonly login: 'declined' }
   | { readonly login: 'stale' }
-  | { readonly login: 'unconfirmed'; readonly error: ApiError };
+  | {
+      readonly login: 'unconfirmed';
+      readonly error: Extract<ViewerFailure, { reason: 'unauthenticated' | 'rate_limited' }>;
+    }
+  | { readonly login: 'failed'; readonly detail: string };
 
 const STALE = { login: 'stale' } as const;
 
@@ -172,9 +180,24 @@ const completeLogin = async (
       if (!pending.success) return fail(STALE);
       if (!sameText(pending.data.state, callback.data.state)) return fail(STALE);
       const tokens = await deps.login.exchange(callback.data.code, pending.data.verifier);
-      if (!tokens.ok) return fail(STALE);
+      if (!tokens.ok) {
+        switch (tokens.error.grant) {
+          case 'refused':
+            return fail(STALE);
+          case 'unexpected':
+            return fail({ login: 'failed', detail: tokens.error.detail });
+        }
+      }
       const viewer = await deps.viewer(tokens.value.accessToken);
-      if (!viewer.ok) return fail({ login: 'unconfirmed', error: viewer.error });
+      if (!viewer.ok) {
+        switch (viewer.error.reason) {
+          case 'unauthenticated':
+          case 'rate_limited':
+            return fail({ login: 'unconfirmed', error: viewer.error });
+          case 'unexpected_reply':
+            return fail({ login: 'failed', detail: viewer.error.detail });
+        }
+      }
       return ok(await deps.accounts.signIn(viewer.value, tokens.value));
     }
   }
@@ -200,6 +223,9 @@ const refuse = (res: Response, failure: LoginFailure): void => {
         503,
         `GitHub granted access but would not say whose it is (${failure.error.reason}). Go back to Zephyr and sign in again.`,
       );
+    case 'failed':
+      console.error(failure.detail);
+      return say(res, 500, 'The server failed to finish this sign-in. Its log has the cause.');
   }
 };
 

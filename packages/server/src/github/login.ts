@@ -31,13 +31,21 @@ export type LoginDeps = {
 const REFUSED = { grant: 'refused' } as const;
 export type Refused = typeof REFUSED;
 
+/**
+ * Why the token endpoint issued nothing. `refused` is the person's to fix, by signing in again.
+ * `unexpected` is not theirs: GitHub was failing, or it turned down the service's own configuration
+ * (a wrong client secret, a callback URL the App does not list, tokens that never expire). It says
+ * nothing about whether what the person held is still good, and `detail` is GitHub's word, for the log.
+ */
+export type NoGrant = Refused | { readonly grant: 'unexpected'; readonly detail: string };
+
 export type GitHubLogin = {
   /** The page that asks the person to grant access, bound to this `state` and PKCE `challenge`. */
   readonly authorizeUrl: (state: string, challenge: string) => string;
   /** Trades the code GitHub sent back for the first pair of tokens. `verifier` is what the challenge was made from. */
-  readonly exchange: (code: string, verifier: string) => Promise<Result<Tokens, Refused>>;
+  readonly exchange: (code: string, verifier: string) => Promise<Result<Tokens, NoGrant>>;
   /** Trades a refresh token for the next pair. GitHub retires the old pair as it answers. */
-  readonly refresh: (refreshToken: RefreshToken) => Promise<Result<Tokens, Refused>>;
+  readonly refresh: (refreshToken: RefreshToken) => Promise<Result<Tokens, NoGrant>>;
 };
 
 type Pairs = ReadonlyArray<readonly [name: string, value: string]>;
@@ -49,15 +57,16 @@ const encode = (pairs: Pairs): string => {
 };
 
 /**
- * Asks the token endpoint for a grant. Exactly one refusal is the caller's to handle, the one that
- * says what the person held went stale. Any other refusal (a wrong client secret, a callback URL the
- * App does not list) is the service's own configuration, and it is thrown with GitHub's word for it.
+ * Asks the token endpoint for a grant. Exactly one refusal says what the person held went stale,
+ * and `stale` is GitHub's word for it in this exchange. Any other refusal (a wrong client secret, a
+ * callback URL the App does not list) is the service's own configuration, and it comes back as
+ * `unexpected` with GitHub's word for it.
  */
 const grant = async (
   deps: LoginDeps,
   pairs: Pairs,
   stale: string,
-): Promise<Result<Tokens, Refused>> => {
+): Promise<Result<Tokens, NoGrant>> => {
   const headers = new Headers();
   headers.set('accept', 'application/json');
   headers.set('content-type', 'application/x-www-form-urlencoded');
@@ -75,7 +84,10 @@ const grant = async (
     ),
   });
   if (response.status !== 200) {
-    throw new Error(`GitHub answered ${response.status} to the token exchange: ${await response.text()}`);
+    return fail({
+      grant: 'unexpected',
+      detail: `GitHub answered ${response.status} to the token exchange: ${await response.text()}`,
+    });
   }
   const reply = WireGrant.parse(await response.json());
   switch (reply.grant) {
@@ -87,12 +99,15 @@ const grant = async (
         refreshExpiresAt: asked + reply.refreshSeconds * 1000,
       });
     case 'refused':
-      if (reply.error === stale) return fail(REFUSED);
-      throw new Error(`GitHub refused the token exchange: ${reply.error}`);
+      return reply.error === stale
+        ? fail(REFUSED)
+        : fail({ grant: 'unexpected', detail: `GitHub refused the token exchange: ${reply.error}` });
     case 'unexpiring':
-      throw new Error(
-        "GitHub issued a token that never expires. Turn on 'Expire user authorization tokens' under the GitHub App's optional features: Zephyr only stores tokens it can rotate.",
-      );
+      return fail({
+        grant: 'unexpected',
+        detail:
+          "GitHub issued a token that never expires. Turn on 'Expire user authorization tokens' under the GitHub App's optional features: Zephyr only stores tokens it can rotate.",
+      });
   }
 };
 

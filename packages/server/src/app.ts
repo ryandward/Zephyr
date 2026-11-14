@@ -41,6 +41,7 @@ import { z } from 'zod';
 import { authRoutes, callerOf, type AuthDeps } from './auth.js';
 import type { PublicUrl } from './config.js';
 import type { Connection, RepoReader } from './connections.js';
+import type { Failure } from './failure.js';
 import type { Principal } from './principal.js';
 import type { PipelineVersions } from './store/pipeline_versions.js';
 
@@ -52,7 +53,7 @@ export type AppDeps = {
    */
   readonly connections: (
     principal: Principal,
-  ) => Promise<Result<ReadonlyArray<Connection>, ApiError>>;
+  ) => Promise<Result<ReadonlyArray<Connection>, Failure>>;
   readonly versions: PipelineVersions;
   readonly now: () => Date;
   /** The built GUI. The API does not depend on it; a directory that does not exist serves nothing. */
@@ -131,10 +132,32 @@ const sendError = (res: Response, error: ApiError): void => {
     .json({ error } satisfies ErrorBody);
 };
 
-const send = <T>(res: Response, status: number, cache: string, result: Result<T, ApiError>): void =>
+/**
+ * Says why there is no answer. Every reason but one is the API's own and is sent as it is. A reply
+ * from GitHub the service did not expect is the operator's to read, so what GitHub said goes to the
+ * log and the caller is told `internal`, as they are for any failure the service did not see coming.
+ */
+const sendFailure = (res: Response, failure: Failure): void => {
+  switch (failure.reason) {
+    case 'unexpected_reply':
+      console.error(failure.detail);
+      return sendError(res, { reason: 'internal' });
+    case 'invalid_request':
+    case 'unauthenticated':
+    case 'not_found':
+    case 'ref_moved':
+    case 'not_a_file':
+    case 'not_importable':
+    case 'internal':
+    case 'rate_limited':
+      return sendError(res, failure);
+  }
+};
+
+const send = <T>(res: Response, status: number, cache: string, result: Result<T, Failure>): void =>
   fold(
     result,
-    (error) => sendError(res, error),
+    (failure) => sendFailure(res, failure),
     (value) => {
       res.status(status).vary('cookie').set('cache-control', cache).json(value);
     },
@@ -154,7 +177,7 @@ const answer = async <I, T>(
   res: Response,
   cache: string,
   input: z.ZodSafeParseResult<I>,
-  run: (principal: Principal, input: I) => Promise<Result<T, ApiError>>,
+  run: (principal: Principal, input: I) => Promise<Result<T, Failure>>,
 ): Promise<void> => {
   if (!caller.ok) return sendError(res, caller.error);
   if (!input.success) return sendError(res, invalid(input.error));
@@ -192,7 +215,7 @@ const connectionFor = async (
   deps: AppDeps,
   principal: Principal,
   id: ConnectionId,
-): Promise<Result<Connection, ApiError>> => {
+): Promise<Result<Connection, Failure>> => {
   const connections = await deps.connections(principal);
   if (!connections.ok) return connections;
   const named = connections.value.find((connection) => connection.summary.id === id);
@@ -204,7 +227,7 @@ const readerFor = async (
   principal: Principal,
   connectionId: ConnectionId,
   slug: RepoSlug,
-): Promise<Result<RepoReader, ApiError>> => {
+): Promise<Result<RepoReader, Failure>> => {
   const connection = await connectionFor(deps, principal, connectionId);
   return connection.ok ? connection.value.repo(slug) : connection;
 };
@@ -212,7 +235,7 @@ const readerFor = async (
 const listConnections = async (
   deps: AppDeps,
   principal: Principal,
-): Promise<Result<ConnectionList, ApiError>> => {
+): Promise<Result<ConnectionList, Failure>> => {
   const connections = await deps.connections(principal);
   return connections.ok
     ? ok({ connections: connections.value.map((connection) => connection.summary) })
@@ -223,7 +246,7 @@ const listRepos = async (
   deps: AppDeps,
   principal: Principal,
   connectionId: ConnectionId,
-): Promise<Result<RepoList, ApiError>> => {
+): Promise<Result<RepoList, Failure>> => {
   const connection = await connectionFor(deps, principal, connectionId);
   return connection.ok ? connection.value.repos() : connection;
 };
@@ -232,7 +255,7 @@ const listRefs = async (
   deps: AppDeps,
   principal: Principal,
   input: z.infer<typeof RepoParams>,
-): Promise<Result<RefListing, ApiError>> => {
+): Promise<Result<RefListing, Failure>> => {
   const repo = await readerFor(deps, principal, input.connectionId, {
     owner: input.owner,
     name: input.name,
@@ -244,7 +267,7 @@ const resolveRef = async (
   deps: AppDeps,
   principal: Principal,
   input: z.infer<typeof ResolveInput>,
-): Promise<Result<ResolvedRef, ApiError>> => {
+): Promise<Result<ResolvedRef, Failure>> => {
   const { params, query: ref } = input;
   const repo = await readerFor(deps, principal, params.connectionId, {
     owner: params.owner,
@@ -259,7 +282,7 @@ const readTree = async (
   deps: AppDeps,
   principal: Principal,
   input: z.infer<typeof CommitParams>,
-): Promise<Result<Tree, ApiError>> => {
+): Promise<Result<Tree, Failure>> => {
   const repo = await readerFor(deps, principal, input.connectionId, {
     owner: input.owner,
     name: input.name,
@@ -271,7 +294,7 @@ const readFile = async (
   deps: AppDeps,
   principal: Principal,
   input: z.infer<typeof FileInput>,
-): Promise<Result<FileView, ApiError>> => {
+): Promise<Result<FileView, Failure>> => {
   const { params, query } = input;
   const repo = await readerFor(deps, principal, params.connectionId, {
     owner: params.owner,
@@ -312,7 +335,7 @@ const saveVersion = async (
   deps: AppDeps,
   principal: Principal,
   request: SaveVersionRequest,
-): Promise<Result<SavedVersion, ApiError>> => {
+): Promise<Result<SavedVersion, Failure>> => {
   const repo = await readerFor(deps, principal, request.connectionId, request.repo);
   if (!repo.ok) return repo;
   const current = await repo.value.resolve(request.ref);
@@ -479,7 +502,7 @@ export const createApp = (deps: AppDeps): Express => {
     const body = SaveVersionRequest.safeParse(req.body);
     if (!body.success) return sendError(res, invalid(body.error));
     const saved = await saveVersion(deps, principal.value, body.data);
-    if (!saved.ok) return sendError(res, saved.error);
+    if (!saved.ok) return sendFailure(res, saved.error);
     return send(res, statusOfSave(saved.value), UNCACHED, saved);
   });
 

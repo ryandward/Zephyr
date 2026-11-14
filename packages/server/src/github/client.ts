@@ -5,7 +5,6 @@
 import {
   fail,
   ok,
-  orFail,
   Sha,
   type ApiError,
   type Coverage,
@@ -21,6 +20,7 @@ import {
   type TreePath,
 } from '@zephyr/shared';
 import type { z } from 'zod';
+import type { Failure } from '../failure.js';
 import type { Principal } from '../principal.js';
 import { kindOf } from '../linguist.js';
 import { bearer, type Authorize } from './authorize.js';
@@ -29,9 +29,9 @@ import {
   WireContent,
   WireInstallationPage,
   WireInstallationRepoPage,
+  WireRateLimit,
   WireRefPage,
   WireRepo,
-  WireSeconds,
   WireTree,
   WireViewer,
 } from './wire.js';
@@ -73,58 +73,66 @@ export type GitHubDeps = {
   readonly now: () => Date;
 };
 
+/**
+ * The ways asking who a credential belongs to ends without an answer. Nothing is being looked up, so
+ * nothing can be missing.
+ */
+export type ViewerFailure = Extract<
+  Failure,
+  { reason: 'unauthenticated' | 'rate_limited' | 'unexpected_reply' }
+>;
+
 export type GitHub = {
   /** Who the credential belongs to. Only a user access token has an answer. */
-  readonly viewer: () => Promise<Result<Principal, ApiError>>;
+  readonly viewer: () => Promise<Result<Principal, ViewerFailure>>;
   /** Every repo the credential's person can read through an installation of the GitHub App. */
-  readonly grantedRepos: () => Promise<Result<RepoList, ApiError>>;
-  readonly repo: (slug: RepoSlug) => Promise<Result<Repo, ApiError>>;
-  readonly refs: (slug: RepoSlug) => Promise<Result<RefListing, ApiError>>;
-  readonly resolve: (slug: RepoSlug, ref: Ref) => Promise<Result<Sha, ApiError>>;
-  readonly tree: (slug: RepoSlug, sha: Sha) => Promise<Result<Tree, ApiError>>;
-  readonly file: (slug: RepoSlug, sha: Sha, path: TreePath) => Promise<Result<FileView, ApiError>>;
+  readonly grantedRepos: () => Promise<Result<RepoList, Failure>>;
+  readonly repo: (slug: RepoSlug) => Promise<Result<Repo, Failure>>;
+  readonly refs: (slug: RepoSlug) => Promise<Result<RefListing, Failure>>;
+  readonly resolve: (slug: RepoSlug, ref: Ref) => Promise<Result<Sha, Failure>>;
+  readonly tree: (slug: RepoSlug, sha: Sha) => Promise<Result<Tree, Failure>>;
+  readonly file: (slug: RepoSlug, sha: Sha, path: TreePath) => Promise<Result<FileView, Failure>>;
 };
 
 /**
  * The replies a caller tells apart. `unauthorized` is GitHub refusing the credential itself: the
- * person revoked the grant, or the token ran out between the check and the call. Any other status is
- * a failure nobody here handles, so `request` throws on it.
+ * person revoked the grant, or the token ran out between the check and the call. `unexpected` is any
+ * status no caller has a meaning for, with what GitHub said beside it.
  */
 type Reply =
   | { readonly status: 'ok'; readonly response: Response }
   | { readonly status: 'not_found' }
   | { readonly status: 'unprocessable' }
   | { readonly status: 'unauthorized' }
-  | { readonly status: 'rate_limited'; readonly resetAt: string };
+  | { readonly status: 'rate_limited'; readonly resetAt: string }
+  | { readonly status: 'unexpected'; readonly detail: string };
 
 type Missing = Extract<ApiError, { reason: 'not_found' }>['resource'];
 
-/** GitHub leaves a header off a reply it does not apply to, and that is the one reason a read comes back empty. */
-const NOT_SENT = { header: 'not_sent' } as const;
-
-const secondsHeader = (response: Response, name: string): Result<number, typeof NOT_SENT> => {
-  const sent = orFail(response.headers.get(name), NOT_SENT);
-  return sent.ok ? ok(WireSeconds.parse(sent.value)) : sent;
-};
-
 /**
- * Tells a rate limit apart from any other refusal. The primary limit sends `x-ratelimit-remaining: 0`
- * beside the second its window resets, and a secondary limit sends `retry-after`. A 403 or 429 with
- * neither is not a rate limit, and nobody here handles it.
+ * Reads a 403 or a 429, which GitHub sends for a rate limit and for every other refusal alike. The
+ * headers say which this is, and a refusal that is not a rate limit is one no caller expects.
  */
-const rateLimited = async (deps: GitHubDeps, path: string, response: Response): Promise<Reply> => {
+const refused = async (deps: GitHubDeps, path: string, response: Response): Promise<Reply> => {
   const body = await response.text();
-  const remaining = orFail(response.headers.get('x-ratelimit-remaining'), NOT_SENT);
-  const reset = secondsHeader(response, 'x-ratelimit-reset');
-  const retryAfter = secondsHeader(response, 'retry-after');
-  if (remaining.ok && remaining.value === '0' && reset.ok) {
-    return { status: 'rate_limited', resetAt: new Date(reset.value * 1000).toISOString() };
+  const limit = WireRateLimit.parse(Object.fromEntries(response.headers));
+  switch (limit.limit) {
+    case 'primary':
+      return {
+        status: 'rate_limited',
+        resetAt: new Date(limit.resetsAtSecond * 1000).toISOString(),
+      };
+    case 'secondary':
+      return {
+        status: 'rate_limited',
+        resetAt: new Date(deps.now().getTime() + limit.waitSeconds * 1000).toISOString(),
+      };
+    case 'none':
+      return {
+        status: 'unexpected',
+        detail: `GitHub refused GET ${path} with ${response.status}: ${body}`,
+      };
   }
-  if (retryAfter.ok) {
-    const resetAt = new Date(deps.now().getTime() + retryAfter.value * 1000).toISOString();
-    return { status: 'rate_limited', resetAt };
-  }
-  throw new Error(`GitHub refused GET ${path} with ${response.status}: ${body}`);
 };
 
 const request = async (deps: GitHubDeps, path: string, accept: string): Promise<Reply> => {
@@ -152,14 +160,17 @@ const request = async (deps: GitHubDeps, path: string, accept: string): Promise<
       return { status: 'unauthorized' };
     case 403:
     case 429:
-      return rateLimited(deps, path, response);
+      return refused(deps, path, response);
     default:
-      throw new Error(`GitHub answered ${response.status} to GET ${path}: ${await response.text()}`);
+      return {
+        status: 'unexpected',
+        detail: `GitHub answered ${response.status} to GET ${path}: ${await response.text()}`,
+      };
   }
 };
 
 /** Reads a reply for a lookup where GitHub's 404 and 422 both mean the thing asked for is not there. */
-const found = (reply: Reply, missing: Missing): Result<Response, ApiError> => {
+const found = (reply: Reply, missing: Missing): Result<Response, Failure> => {
   switch (reply.status) {
     case 'ok':
       return ok(reply.response);
@@ -170,6 +181,8 @@ const found = (reply: Reply, missing: Missing): Result<Response, ApiError> => {
       return fail({ reason: 'unauthenticated' });
     case 'rate_limited':
       return fail({ reason: 'rate_limited', resetAt: reply.resetAt });
+    case 'unexpected':
+      return fail({ reason: 'unexpected_reply', detail: reply.detail });
   }
 };
 
@@ -184,11 +197,11 @@ const paged = <T>(
   pathOf: (page: number) => string,
   page: z.ZodType<ReadonlyArray<T>>,
   missing: Missing,
-): Promise<Result<Paged<T>, ApiError>> => {
+): Promise<Result<Paged<T>, Failure>> => {
   const from = async (
     number: number,
     before: ReadonlyArray<T>,
-  ): Promise<Result<Paged<T>, ApiError>> => {
+  ): Promise<Result<Paged<T>, Failure>> => {
     const reply = found(await request(deps, pathOf(number), JSON_MEDIA), missing);
     if (!reply.ok) return reply;
     const fetched = page.parse(await reply.value.json());
@@ -229,7 +242,7 @@ const qualified = (ref: Ref): string => {
   }
 };
 
-const getRepo = async (deps: GitHubDeps, slug: RepoSlug): Promise<Result<Repo, ApiError>> => {
+const getRepo = async (deps: GitHubDeps, slug: RepoSlug): Promise<Result<Repo, Failure>> => {
   const reply = found(await request(deps, repoPath(slug), JSON_MEDIA), 'repo');
   if (!reply.ok) return reply;
   return ok(WireRepo.parse(await reply.value.json()));
@@ -239,7 +252,7 @@ const listRefs = (
   deps: GitHubDeps,
   slug: RepoSlug,
   collection: 'branches' | 'tags',
-): Promise<Result<RefList, ApiError>> =>
+): Promise<Result<RefList, Failure>> =>
   paged(
     deps,
     (page) => `${repoPath(slug)}/${collection}?per_page=${PER_PAGE}&page=${page}`,
@@ -249,9 +262,9 @@ const listRefs = (
 
 /**
  * Asks GitHub who the credential belongs to. A token GitHub accepts always has a person behind it,
- * so a 404 or a 422 here is a reply nobody handles.
+ * so a 404 or a 422 here is as unexpected as any status no caller has a meaning for.
  */
-const getViewer = async (deps: GitHubDeps): Promise<Result<Principal, ApiError>> => {
+const getViewer = async (deps: GitHubDeps): Promise<Result<Principal, ViewerFailure>> => {
   const reply = await request(deps, '/user', JSON_MEDIA);
   switch (reply.status) {
     case 'ok':
@@ -262,7 +275,12 @@ const getViewer = async (deps: GitHubDeps): Promise<Result<Principal, ApiError>>
       return fail({ reason: 'rate_limited', resetAt: reply.resetAt });
     case 'not_found':
     case 'unprocessable':
-      throw new Error(`GitHub answered GET /user as ${reply.status}`);
+      return fail({
+        reason: 'unexpected_reply',
+        detail: `GitHub answered GET /user as ${reply.status}`,
+      });
+    case 'unexpected':
+      return fail({ reason: 'unexpected_reply', detail: reply.detail });
   }
 };
 
@@ -274,7 +292,7 @@ const getViewer = async (deps: GitHubDeps): Promise<Result<Principal, ApiError>>
  * The installations are read one after another. A person with many of them waits longer, and no
  * single listing opens enough connections at once to trip GitHub's limit on concurrent requests.
  */
-const listGrantedRepos = async (deps: GitHubDeps): Promise<Result<RepoList, ApiError>> => {
+const listGrantedRepos = async (deps: GitHubDeps): Promise<Result<RepoList, Failure>> => {
   const installations = await paged(
     deps,
     (page) => `/user/installations?per_page=${PER_PAGE}&page=${page}`,
@@ -283,7 +301,7 @@ const listGrantedRepos = async (deps: GitHubDeps): Promise<Result<RepoList, ApiE
   );
   if (!installations.ok) return installations;
   const lists = await installations.value.entries.reduce<
-    Promise<Result<ReadonlyArray<Paged<Repo>>, ApiError>>
+    Promise<Result<ReadonlyArray<Paged<Repo>>, Failure>>
   >(
     async (reading, id) => {
       const before = await reading;
@@ -309,7 +327,7 @@ const listGrantedRepos = async (deps: GitHubDeps): Promise<Result<RepoList, ApiE
 const listAllRefs = async (
   deps: GitHubDeps,
   slug: RepoSlug,
-): Promise<Result<RefListing, ApiError>> => {
+): Promise<Result<RefListing, Failure>> => {
   const [repo, branches, tags] = await Promise.all([
     getRepo(deps, slug),
     listRefs(deps, slug, 'branches'),
@@ -333,7 +351,7 @@ const resolveRef = async (
   deps: GitHubDeps,
   slug: RepoSlug,
   ref: Ref,
-): Promise<Result<Sha, ApiError>> => {
+): Promise<Result<Sha, Failure>> => {
   const reply = await request(deps, `${repoPath(slug)}/commits/${qualified(ref)}`, SHA_MEDIA);
   switch (reply.status) {
     case 'ok':
@@ -346,6 +364,8 @@ const resolveRef = async (
       return fail({ reason: 'unauthenticated' });
     case 'rate_limited':
       return fail({ reason: 'rate_limited', resetAt: reply.resetAt });
+    case 'unexpected':
+      return fail({ reason: 'unexpected_reply', detail: reply.detail });
   }
 };
 
@@ -353,7 +373,7 @@ const getTree = async (
   deps: GitHubDeps,
   slug: RepoSlug,
   sha: Sha,
-): Promise<Result<Tree, ApiError>> => {
+): Promise<Result<Tree, Failure>> => {
   const path = `${repoPath(slug)}/git/trees/${sha}?recursive=1`;
   const reply = found(await request(deps, path, JSON_MEDIA), 'commit');
   if (!reply.ok) return reply;
@@ -385,7 +405,7 @@ const getFile = async (
   slug: RepoSlug,
   sha: Sha,
   path: TreePath,
-): Promise<Result<FileView, ApiError>> => {
+): Promise<Result<FileView, Failure>> => {
   const url = `${repoPath(slug)}/contents/${escapeSegments(path)}?ref=${sha}`;
   const reply = found(await request(deps, url, OBJECT_MEDIA), 'file');
   if (!reply.ok) return reply;
