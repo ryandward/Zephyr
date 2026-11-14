@@ -39,6 +39,7 @@ import {
   untouchable,
   WF_CLONE_VALIDATION,
   withApi,
+  written,
   type Api,
 } from './support.js';
 
@@ -170,6 +171,33 @@ describe('browsing a repo through the public connection', () => {
         body: 'binary',
         path: RNASEQ_PNG,
         size: 14091,
+      });
+    });
+  });
+
+  it('calls a file binary for a NUL anywhere in it, however far in', async () => {
+    // The NUL sits after 9000 bytes of text, which is past the first 8000 that git looks at.
+    const run = 'a'.repeat(9000);
+    const app = appOver(
+      replay(
+        github(SHA_A).concat([
+          written('data/late.dat', `${run}\u0000${run}`),
+          written('data/plain.dat', `${run}${run}`),
+        ]),
+      ),
+      openPipelineVersions(new DatabaseSync(':memory:')),
+    );
+    await withApi(app, async (api) => {
+      expect(await api.get(`${AT_A}/file?path=data/late.dat`, 200, FileView)).toEqual({
+        body: 'binary',
+        path: 'data/late.dat',
+        size: 18001,
+      });
+      // The control: the same bytes without the NUL are text.
+      expect(await api.get(`${AT_A}/file?path=data/plain.dat`, 200, FileView)).toMatchObject({
+        body: 'text',
+        path: 'data/plain.dat',
+        size: 18000,
       });
     });
   });

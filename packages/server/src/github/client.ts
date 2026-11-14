@@ -48,8 +48,12 @@ const TIMEOUT_MS = 15_000;
 const PER_PAGE = 100;
 /** A list longer than this many pages comes back truncated, so one request cannot spend the whole rate limit. */
 const MAX_PAGES = 5;
-/** Git calls a file binary when a NUL byte appears in its first 8000 bytes. The viewer uses the same rule. */
-const BINARY_SNIFF_BYTES = 8000;
+/**
+ * A file with a NUL anywhere in it is binary: no text holds one, and a NUL byte decodes to this
+ * character whatever surrounds it. Git asks the same of a file's first 8000 bytes to save reading the
+ * rest. The service already holds the whole file, so it asks it of all of it.
+ */
+const NUL = '\u0000';
 
 /**
  * The slice of `fetch` the service uses. The real `fetch` fits it, and so does a table of recorded
@@ -390,12 +394,10 @@ const toFileView = async (
     case 'none':
       return { body: 'too_large', path, size: file.size };
     case 'base64': {
-      const bytes = Buffer.from(file.content, 'base64');
-      if (bytes.subarray(0, BINARY_SNIFF_BYTES).includes(0)) {
-        return { body: 'binary', path, size: file.size };
-      }
-      const text = new TextDecoder().decode(bytes);
-      return { body: 'text', path, size: file.size, text, kind: await kindOf(path, text) };
+      const text = new TextDecoder().decode(Buffer.from(file.content, 'base64'));
+      return text.includes(NUL)
+        ? { body: 'binary', path, size: file.size }
+        : { body: 'text', path, size: file.size, text, kind: await kindOf(path, text) };
     }
   }
 };
