@@ -184,6 +184,11 @@ file exports. The shapes the API sends are the pages of `@zephyr/shared`. Nothin
 site alone, so it says what the code says. A warning fails the build: a type a page mentions and
 does not show, or a link that goes nowhere.
 
+A signature is shown with the types its source writes, so `Promise<Result<Account, ApiError>>` reads
+as that, with each name a link to its shape. TypeScript does not keep the name of a type read off a
+schema, and TypeDoc would otherwise write both shapes out in full on every function that mentions
+them. `docs/typedoc/as-written.mjs` is the small plugin that puts the written types back.
+
 A push to `main` builds the same site in GitHub Actions and publishes it to GitHub Pages
 (`.github/workflows/docs.yml`), and a pull request builds it as a check.
 
