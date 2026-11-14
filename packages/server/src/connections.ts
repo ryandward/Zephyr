@@ -7,8 +7,8 @@
 import {
   collect,
   ConnectionId,
+  fail,
   ok,
-  orFail,
   type ApiError,
   type ConnectionSummary,
   type FileView,
@@ -66,12 +66,12 @@ export const publicConnection = (
     return repos.ok ? ok({ repos: repos.value, coverage: 'complete' }) : repos;
   },
   repo: (slug) => {
-    const listed = orFail(
-      config.repos.find((candidate) => sameRepo(candidate, slug)),
-      { reason: 'not_found', resource: 'repo' } as const,
-    );
+    // The request names the repo, and a name the operator did not list is not found here.
+    const listed = config.repos.find((candidate) => sameRepo(candidate, slug));
     // The reader is built from the configured spelling, so GitHub always sees one name per repo.
-    return listed.ok ? ok(reader(github, listed.value)) : listed;
+    return listed === undefined
+      ? fail({ reason: 'not_found', resource: 'repo' })
+      : ok(reader(github, listed));
   },
 });
 

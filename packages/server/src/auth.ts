@@ -5,19 +5,13 @@
  * cookie that scripts cannot read.
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { fail, ok, orFail, type ApiError, type Result } from '@zephyr/shared';
-import express, {
-  type CookieOptions,
-  type NextFunction,
-  type Request,
-  type Response,
-  type Router,
-} from 'express';
+import { fail, ok, type ApiError, type Result } from '@zephyr/shared';
+import express, { type CookieOptions, type Request, type Response, type Router } from 'express';
 import { z } from 'zod';
 import type { PublicUrl } from './config.js';
 import type { GitHubLogin } from './github/login.js';
 import type { AccessToken } from './github/tokens.js';
-import { Principal } from './principal.js';
+import type { Principal } from './principal.js';
 import { SESSION_MS, SessionId, type Accounts } from './store/accounts.js';
 
 export type AuthDeps = {
@@ -63,18 +57,33 @@ const lasting = (publicUrl: PublicUrl, maxAge: number): CookieOptions => ({
   maxAge,
 });
 
+/**
+ * One cookie of a `Cookie` header. No value Zephyr sets holds an `=`, so a part that is not exactly a
+ * name and a value around one is some other site's cookie, and it is left out.
+ */
+const Cookie = z
+  .tuple([z.string(), z.string()])
+  .transform(([name, value]) => ({ name, value }));
+type Cookie = z.infer<typeof Cookie>;
+
+/**
+ * The cookies a request carries, read once off its `Cookie` header, which lists them as `name=value`
+ * with a semicolon between each. A request with no such header carries none.
+ */
+const Cookies = z.union([
+  z.object({ cookie: z.string() }).transform(
+    ({ cookie }): ReadonlyArray<Cookie> =>
+      cookie.split(';').flatMap((part) => {
+        const pair = Cookie.safeParse(part.trim().split('='));
+        return pair.success ? [pair.data] : [];
+      }),
+  ),
+  z.object({}).transform((): ReadonlyArray<Cookie> => []),
+]);
+
 const cookieNamed = (req: Request, name: string): Result<string, typeof NOT_SENT> => {
-  const header = orFail(req.get('cookie'), NOT_SENT);
-  if (!header.ok) return header;
-  const prefix = `${name}=`;
-  const pair = orFail(
-    header.value
-      .split(';')
-      .map((part) => part.trim())
-      .find((part) => part.startsWith(prefix)),
-    NOT_SENT,
-  );
-  return pair.ok ? ok(pair.value.slice(prefix.length)) : pair;
+  const sent = Cookies.parse(req.headers).find((cookie) => cookie.name === name);
+  return sent === undefined ? fail(NOT_SENT) : ok(sent.value);
 };
 
 const sessionOf = (deps: AuthDeps, req: Request): Result<SessionId, typeof NOT_SENT> => {
@@ -85,29 +94,19 @@ const sessionOf = (deps: AuthDeps, req: Request): Result<SessionId, typeof NOT_S
 };
 
 /**
- * Looks up the request's session and, when it names a signed-in person, hands them to the routes
- * that follow as `res.locals.user`. It refuses nothing itself: a request with no session simply
- * arrives with no principal, and `principalOf` is where that becomes an answer.
+ * Who a request is from: the person its session cookie names, for as long as that session lasts. A
+ * request with no cookie, one whose cookie is not a session id, and one whose session ended or never
+ * existed all get the same answer, that nobody is signed in. Every route asks this for itself and is
+ * handed the person, so no route can run on an identity nothing checked.
  */
-export const authenticate =
-  (deps: AuthDeps) =>
-  async (
-    req: Request,
-    res: Response<unknown, { user: Principal }>,
-    next: NextFunction,
-  ): Promise<void> => {
-    const sessionId = sessionOf(deps, req);
-    if (!sessionId.ok) return next();
-    const principal = await deps.accounts.principal(sessionId.value);
-    if (!principal.ok) return next();
-    res.locals.user = principal.value;
-    return next();
-  };
-
-/** Reads the principal `authenticate` handed over. Express types the bag as `any`, so it is parsed again here. */
-export const principalOf = (res: Response): Result<Principal, ApiError> => {
-  const principal = Principal.safeParse(res.locals.user);
-  return principal.success ? ok(principal.data) : fail({ reason: 'unauthenticated' });
+export const callerOf = async (
+  deps: AuthDeps,
+  req: Request,
+): Promise<Result<Principal, ApiError>> => {
+  const sessionId = sessionOf(deps, req);
+  return sessionId.ok
+    ? deps.accounts.principal(sessionId.value)
+    : fail({ reason: 'unauthenticated' });
 };
 
 const nonce = (): string => randomBytes(32).toString('base64url');

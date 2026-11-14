@@ -9,7 +9,6 @@ import {
   fail,
   fold,
   ok,
-  orFail,
   Ref,
   RepoSlug,
   SaveVersionRequest,
@@ -34,11 +33,12 @@ import {
 import express, {
   type ErrorRequestHandler,
   type Express,
+  type Request,
   type RequestHandler,
   type Response,
 } from 'express';
 import { z } from 'zod';
-import { authenticate, authRoutes, principalOf, type AuthDeps } from './auth.js';
+import { authRoutes, callerOf, type AuthDeps } from './auth.js';
 import type { PublicUrl } from './config.js';
 import type { Connection, RepoReader } from './connections.js';
 import type { Principal } from './principal.js';
@@ -87,7 +87,17 @@ const UNCACHED = 'no-store';
  */
 const REVALIDATED = 'private, no-cache';
 
-const NO_ORIGIN = { origin: 'not_sent' } as const;
+/**
+ * Who a write is from, read off its `Origin` header. A browser names the page's origin on every write
+ * a page makes. A request with no `Origin` header was not made by a page at all, so there is no other
+ * site it could be from.
+ */
+const senderOf = (publicUrl: PublicUrl) =>
+  z.union([
+    z.object({ origin: z.literal(publicUrl.origin) }).transform(() => 'own_page' as const),
+    z.object({ origin: z.string() }).transform(() => 'another_site' as const),
+    z.object({}).transform(() => 'no_page' as const),
+  ]);
 
 const statusOf = (error: ApiError): number => {
   switch (error.reason) {
@@ -136,44 +146,48 @@ const invalid = (error: z.ZodError): ApiError => ({
 });
 
 /**
- * Runs one operation for the signed-in caller on a parsed request. A caller with no session is told
- * so before anything about the request is looked at, and a request the schema refuses gets a 400.
+ * Runs one operation for the caller on a parsed request. A caller with no session is told so before
+ * anything about the request is looked at, and a request the schema refuses gets a 400.
  */
 const answer = async <I, T>(
+  caller: Result<Principal, ApiError>,
   res: Response,
   cache: string,
   input: z.ZodSafeParseResult<I>,
   run: (principal: Principal, input: I) => Promise<Result<T, ApiError>>,
 ): Promise<void> => {
-  const principal = principalOf(res);
-  if (!principal.ok) return sendError(res, principal.error);
+  if (!caller.ok) return sendError(res, caller.error);
   if (!input.success) return sendError(res, invalid(input.error));
-  return send(res, 200, cache, await run(principal.value, input.data));
+  return send(res, 200, cache, await run(caller.value, input.data));
 };
 
 /**
  * A write has to come from the service's own pages. `SameSite=Lax` already keeps the session cookie
- * off a cross-site POST; this refuses one outright when the browser names another origin. A request
- * with no `Origin` header was not made by a page at all, so there is no other site it could be from.
+ * off a cross-site POST; this refuses one outright when the browser names another origin.
  */
-const sameOrigin =
-  (publicUrl: PublicUrl): RequestHandler =>
-  (req, res, next) => {
+const sameOrigin = (publicUrl: PublicUrl): RequestHandler => {
+  const Sender = senderOf(publicUrl);
+  return (req, res, next) => {
     switch (req.method) {
       case 'GET':
       case 'HEAD':
         return next();
-      default: {
-        const origin = orFail(req.get('origin'), NO_ORIGIN);
-        if (!origin.ok || origin.value === publicUrl.origin) return next();
-        return sendError(res, {
-          reason: 'invalid_request',
-          issues: [`origin: expected ${publicUrl.origin}`],
-        });
-      }
+      default:
+        switch (Sender.parse(req.headers)) {
+          case 'own_page':
+          case 'no_page':
+            return next();
+          case 'another_site':
+            return sendError(res, {
+              reason: 'invalid_request',
+              issues: [`origin: expected ${publicUrl.origin}`],
+            });
+        }
     }
   };
+};
 
+/** The request names a connection by its id, and an id that is none of this person's is not found. */
 const connectionFor = async (
   deps: AppDeps,
   principal: Principal,
@@ -181,10 +195,8 @@ const connectionFor = async (
 ): Promise<Result<Connection, ApiError>> => {
   const connections = await deps.connections(principal);
   if (!connections.ok) return connections;
-  return orFail(
-    connections.value.find((connection) => connection.summary.id === id),
-    { reason: 'not_found', resource: 'connection' } as const,
-  );
+  const named = connections.value.find((connection) => connection.summary.id === id);
+  return named === undefined ? fail({ reason: 'not_found', resource: 'connection' }) : ok(named);
 };
 
 const readerFor = async (
@@ -371,10 +383,13 @@ export const createApp = (deps: AppDeps): Express => {
   app.use(sameOrigin(deps.auth.publicUrl));
   app.use(express.json({ limit: '16kb' }));
   app.use('/auth', authRoutes(deps.auth));
-  app.use('/api', authenticate(deps.auth));
 
-  app.get('/api/session', (_req, res) =>
+  /** Every route under `/api` starts here, by asking who the request is from. */
+  const caller = (req: Request): Promise<Result<Principal, ApiError>> => callerOf(deps.auth, req);
+
+  app.get('/api/session', async (req, res) =>
     answer(
+      await caller(req),
       res,
       UNCACHED,
       NoInput.safeParse({}),
@@ -382,24 +397,35 @@ export const createApp = (deps: AppDeps): Express => {
     ),
   );
 
-  app.get('/api/connections', (_req, res) =>
-    answer(res, UNCACHED, NoInput.safeParse({}), (principal) => listConnections(deps, principal)),
-  );
-
-  app.get('/api/connections/:connectionId/repos', (req, res) =>
-    answer(res, REVALIDATED, ConnectionParams.safeParse(req.params), (principal, input) =>
-      listRepos(deps, principal, input.connectionId),
+  app.get('/api/connections', async (req, res) =>
+    answer(await caller(req), res, UNCACHED, NoInput.safeParse({}), (principal) =>
+      listConnections(deps, principal),
     ),
   );
 
-  app.get('/api/connections/:connectionId/repos/:owner/:name/refs', (req, res) =>
-    answer(res, UNCACHED, RepoParams.safeParse(req.params), (principal, input) =>
-      listRefs(deps, principal, input),
-    ),
-  );
-
-  app.get('/api/connections/:connectionId/repos/:owner/:name/resolve', (req, res) =>
+  app.get('/api/connections/:connectionId/repos', async (req, res) =>
     answer(
+      await caller(req),
+      res,
+      REVALIDATED,
+      ConnectionParams.safeParse(req.params),
+      (principal, input) => listRepos(deps, principal, input.connectionId),
+    ),
+  );
+
+  app.get('/api/connections/:connectionId/repos/:owner/:name/refs', async (req, res) =>
+    answer(
+      await caller(req),
+      res,
+      UNCACHED,
+      RepoParams.safeParse(req.params),
+      (principal, input) => listRefs(deps, principal, input),
+    ),
+  );
+
+  app.get('/api/connections/:connectionId/repos/:owner/:name/resolve', async (req, res) =>
+    answer(
+      await caller(req),
       res,
       UNCACHED,
       ResolveInput.safeParse({ params: req.params, query: req.query }),
@@ -407,33 +433,48 @@ export const createApp = (deps: AppDeps): Express => {
     ),
   );
 
-  app.get('/api/connections/:connectionId/repos/:owner/:name/commits/:sha/tree', (req, res) =>
-    answer(res, REVALIDATED, CommitParams.safeParse(req.params), (principal, input) =>
-      readTree(deps, principal, input),
+  app.get(
+    '/api/connections/:connectionId/repos/:owner/:name/commits/:sha/tree',
+    async (req, res) =>
+      answer(
+        await caller(req),
+        res,
+        REVALIDATED,
+        CommitParams.safeParse(req.params),
+        (principal, input) => readTree(deps, principal, input),
+      ),
+  );
+
+  app.get(
+    '/api/connections/:connectionId/repos/:owner/:name/commits/:sha/file',
+    async (req, res) =>
+      answer(
+        await caller(req),
+        res,
+        REVALIDATED,
+        FileInput.safeParse({ params: req.params, query: req.query }),
+        (principal, input) => readFile(deps, principal, input),
+      ),
+  );
+
+  app.get('/api/pipeline-versions', async (req, res) =>
+    answer(await caller(req), res, UNCACHED, NoInput.safeParse({}), (principal) =>
+      listVersions(deps, principal),
     ),
   );
 
-  app.get('/api/connections/:connectionId/repos/:owner/:name/commits/:sha/file', (req, res) =>
+  app.get('/api/pipeline-versions/:versionId', async (req, res) =>
     answer(
+      await caller(req),
       res,
-      REVALIDATED,
-      FileInput.safeParse({ params: req.params, query: req.query }),
-      (principal, input) => readFile(deps, principal, input),
-    ),
-  );
-
-  app.get('/api/pipeline-versions', (_req, res) =>
-    answer(res, UNCACHED, NoInput.safeParse({}), (principal) => listVersions(deps, principal)),
-  );
-
-  app.get('/api/pipeline-versions/:versionId', (req, res) =>
-    answer(res, UNCACHED, VersionParams.safeParse(req.params), (principal, input) =>
-      findVersion(deps, principal, input),
+      UNCACHED,
+      VersionParams.safeParse(req.params),
+      (principal, input) => findVersion(deps, principal, input),
     ),
   );
 
   app.post('/api/pipeline-versions', async (req, res) => {
-    const principal = principalOf(res);
+    const principal = await caller(req);
     if (!principal.ok) return sendError(res, principal.error);
     const body = SaveVersionRequest.safeParse(req.body);
     if (!body.success) return sendError(res, invalid(body.error));
